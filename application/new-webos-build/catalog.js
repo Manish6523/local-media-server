@@ -13,6 +13,11 @@ class CatalogView {
   async init() {
     if (window.lucide) lucide.createIcons();
 
+    const serverLabel = document.getElementById('label-server-ip');
+    if (serverLabel && window.API) {
+      serverLabel.innerText = window.API.serverUrl.replace(/^https?:\/\//, '');
+    }
+
     try {
       const feed = await window.API.getHomeFeed();
       const raw = (feed.media || []).filter(m => m.type === this.mediaType);

@@ -18,8 +18,13 @@ class SpatialNav {
       });
 
     if (this.elements.length > 0 && !this.getCurrent()) {
-      // Prefer focusing content (Hero button or first card) over sidebar on initial scan
-      const defaultContentEl = document.getElementById('hero-btn-play') || document.querySelector('.media-card');
+      // Prefer focusing content (Hero button, first card, settings input, or any non-sidebar element) over sidebar on initial scan
+      const defaultContentEl =
+        document.getElementById('hero-btn-play') ||
+        document.getElementById('detail-btn-play') ||
+        document.querySelector('.media-card') ||
+        document.getElementById('input-server-ip') ||
+        this.elements.find(el => !el.closest('#sidebar-nav'));
       const preferredIdx = defaultContentEl ? this.elements.indexOf(defaultContentEl) : 0;
       this.focus(preferredIdx !== -1 ? preferredIdx : 0);
     }
@@ -31,10 +36,16 @@ class SpatialNav {
 
   focus(index) {
     if (index < 0 || index >= this.elements.length) return;
+    if (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement !== this.elements[index]) {
+      document.activeElement.blur();
+    }
     this.elements.forEach(el => el.classList.remove('focused'));
     const target = this.elements[index];
     if (target) {
       target.classList.add('focused');
+      if (target.tagName === 'INPUT') {
+        target.focus({ preventScroll: true });
+      }
       this.focusIndex = index;
       this.onFocusChangeCallbacks.forEach(cb => cb(target));
       
@@ -54,8 +65,8 @@ class SpatialNav {
       }
 
       // Auto-scroll target into view
-      if (target.closest('#hero-stage') || target.id === 'detail-btn-back') {
-        // When focusing hero buttons or top back button, scroll window completely to the top (0, 0)
+      if (target.closest('#hero-stage') || target.id === 'detail-btn-back' || target.id === 'input-server-ip') {
+        // When focusing hero buttons, top back button, or top settings input, scroll window completely to the top (0, 0)
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (target.closest('#episodes-container') || target.closest('#movie-related-container')) {
         // Horizontally center the focused rail card and scroll page all the way to the bottom
@@ -184,27 +195,6 @@ class SpatialNav {
       }
     }
 
-    // If on leftmost card or element and pressing LEFT -> open and focus the active sidebar nav pill
-    if (!isSidebarItem && !isRight) {
-      const isLeftmost = !this.elements.some(el => {
-        if (el === current || el.closest('#sidebar-nav')) return false;
-        const r = el.getBoundingClientRect();
-        const verticalOverlap = Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top);
-        return r.left < curRect.left - 10 && verticalOverlap > 4;
-      });
-
-      if (isLeftmost) {
-        const activeNavPill = document.querySelector('#sidebar-nav .nav-pill.active-tab') || document.querySelector('#sidebar-nav .nav-pill');
-        if (activeNavPill) {
-          const idx = this.elements.indexOf(activeNavPill);
-          if (idx !== -1) {
-            this.focus(idx);
-            return;
-          }
-        }
-      }
-    }
-
     let bestEl = null;
     let bestDist = Infinity;
 
@@ -230,6 +220,40 @@ class SpatialNav {
         }
       }
     });
+
+    // Multi-column dashboard fallback (e.g. settings.html 2-column layout):
+    // If no same-row element exists, look for the closest element in the adjacent column
+    if (!bestEl && current.closest('#settings-grid')) {
+      let bestColScore = Infinity;
+      this.elements.forEach(el => {
+        if (el === current || el.closest('#sidebar-nav')) return;
+        const r = el.getBoundingClientRect();
+        const rCenterX = r.left + r.width / 2;
+        const rCenterY = r.top + r.height / 2;
+        const dx = rCenterX - curCenter.x;
+        const dy = rCenterY - curCenter.y;
+        const isOtherColumn = isRight ? (r.left > curRect.right - 10) : (r.right < curRect.left + 10);
+        if (isOtherColumn) {
+          const score = Math.abs(dy) * 2 + Math.abs(dx) * 0.3;
+          if (score < bestColScore) {
+            bestColScore = score;
+            bestEl = el;
+          }
+        }
+      });
+    }
+
+    // If still nothing to the left in content -> open and focus the active sidebar nav pill
+    if (!bestEl && !isSidebarItem && !isRight) {
+      const activeNavPill = document.querySelector('#sidebar-nav .nav-pill.active-tab') || document.querySelector('#sidebar-nav .nav-pill');
+      if (activeNavPill) {
+        const idx = this.elements.indexOf(activeNavPill);
+        if (idx !== -1) {
+          this.focus(idx);
+          return;
+        }
+      }
+    }
 
     if (bestEl) {
       const idx = this.elements.indexOf(bestEl);

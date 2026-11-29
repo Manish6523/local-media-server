@@ -46,7 +46,7 @@ const API = {
     const now = Date.now();
     try {
       const [media, continueWatching, recentlyAdded, favorites] = await Promise.all([
-        this.get(`/api/media?includeOffline=true&t=${now}`).catch(() => []),
+        this.get(`/api/media?t=${now}`).catch(() => []),
         this.get(`/api/continue-watching?t=${now}`).catch(() => []),
         this.get(`/api/recently-added?t=${now}`).catch(() => []),
         this.get(`/api/favorites?limit=10&t=${now}`).catch(() => [])

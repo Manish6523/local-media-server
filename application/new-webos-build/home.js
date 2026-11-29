@@ -12,7 +12,6 @@ class HomeView {
 
   async init() {
     lucide.createIcons();
-    this.initServerModal();
     this.updateServerPillLabel();
     await this.loadData();
     window.nav.scan();
@@ -107,10 +106,55 @@ class HomeView {
 
     const favBtn = document.getElementById('hero-btn-fav');
     if (favBtn) {
+      const updateFavUi = (isFav, animate = false) => {
+        const favIcon = favBtn.querySelector('svg') || favBtn.querySelector('i');
+        if (isFav) {
+          favBtn.style.background = 'rgba(244, 63, 94, 0.24)';
+          favBtn.style.borderColor = 'rgba(251, 113, 133, 0.55)';
+          if (favIcon) {
+            favIcon.style.fill = '#f43f5e';
+            favIcon.style.color = '#f43f5e';
+          }
+          favBtn.title = 'Liked';
+        } else {
+          favBtn.style.background = '';
+          favBtn.style.borderColor = '';
+          if (favIcon) {
+            favIcon.style.fill = 'none';
+            favIcon.style.color = '#ffffff';
+          }
+          favBtn.title = 'Toggle Favorite';
+        }
+
+        if (animate && window.gsap) {
+          if (favIcon) {
+            gsap.fromTo(
+              favIcon,
+              { scale: 0.55, rotation: isFav ? -12 : 0 },
+              { scale: 1, rotation: 0, duration: 0.45, ease: 'back.out(2.8)' }
+            );
+          }
+          gsap.fromTo(
+            favBtn,
+            { scale: 0.92 },
+            { scale: 1, duration: 0.3, ease: 'power2.out' }
+          );
+        }
+      };
+
+      updateFavUi(Boolean(item.is_favorite), false);
+
       favBtn.onclick = async () => {
-        await window.API.toggleFavorite(item.id, !item.is_favorite);
-        item.is_favorite = !item.is_favorite;
-        this.loadData();
+        const nextState = !Boolean(item.is_favorite);
+        item.is_favorite = nextState ? 1 : 0;
+        updateFavUi(nextState, true);
+        try {
+          await window.API.toggleFavorite(item.id, nextState);
+        } catch (err) {
+          console.error('Hero favorite toggle failed:', err);
+          item.is_favorite = nextState ? 0 : 1;
+          updateFavUi(!nextState, false);
+        }
       };
     }
   }
@@ -210,6 +254,7 @@ class HomeView {
 
   startAutoRotation() {
     if (this.rotationTimer) clearInterval(this.rotationTimer);
+    if (localStorage.getItem('vidlock_auto_rotate') === 'false') return;
     this.rotationTimer = setInterval(() => {
       const heroPool = this.mediaItems.filter(m => m.backdrop && m.overview && m.available);
       if (heroPool.length > 1) {
@@ -217,66 +262,6 @@ class HomeView {
         this.renderHero(heroPool[nextIdx]);
       }
     }, 14000);
-  }
-
-  initServerModal() {
-    const modal = document.getElementById('server-modal');
-    const btnPill = document.getElementById('btn-server-pill');
-    const btnSettings = document.getElementById('btn-settings');
-    const btnClose = document.getElementById('btn-close-modal');
-    const btnSave = document.getElementById('btn-save-server');
-    const btnTest = document.getElementById('btn-test-connection');
-    const inputIp = document.getElementById('input-server-ip');
-    const statusMsg = document.getElementById('modal-status-msg');
-
-    if (!modal) return;
-    inputIp.value = window.API.serverUrl;
-
-    const openModal = () => {
-      modal.classList.remove('hidden');
-      setTimeout(() => modal.classList.remove('opacity-0'), 10);
-      window.nav.scan();
-      const idx = window.nav.elements.indexOf(inputIp);
-      if (idx !== -1) window.nav.focus(idx);
-    };
-
-    const closeModal = () => {
-      modal.classList.add('opacity-0');
-      setTimeout(() => modal.classList.add('hidden'), 300);
-      window.nav.scan();
-      window.nav.focus(0);
-    };
-
-    if (btnPill) btnPill.onclick = openModal;
-    if (btnSettings) btnSettings.onclick = openModal;
-    if (btnClose) btnClose.onclick = closeModal;
-
-    document.querySelectorAll('.btn-preset').forEach(btn => {
-      btn.onclick = () => { inputIp.value = btn.getAttribute('data-ip'); };
-    });
-
-    if (btnTest) {
-      btnTest.onclick = async () => {
-        statusMsg.innerText = "Connecting...";
-        try {
-          const testUrl = inputIp.value.trim().replace(/\/+$/, '');
-          const res = await fetch(`${testUrl}/api/system-info`, { cache: 'no-store' });
-          statusMsg.innerText = res.ok ? "✓ Connected successfully!" : `HTTP ${res.status}`;
-        } catch {
-          statusMsg.innerText = "✗ Could not reach server";
-        }
-      };
-    }
-
-    if (btnSave) {
-      btnSave.onclick = async () => {
-        const newUrl = inputIp.value.trim().replace(/\/+$/, '');
-        window.API.setServerUrl(newUrl);
-        this.updateServerPillLabel();
-        closeModal();
-        await this.loadData();
-      };
-    }
   }
 }
 

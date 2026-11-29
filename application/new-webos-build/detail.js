@@ -24,6 +24,11 @@ class DetailView {
   async init() {
     if (window.lucide) lucide.createIcons();
 
+    const serverLabel = document.getElementById('label-server-ip');
+    if (serverLabel && window.API) {
+      serverLabel.innerText = window.API.serverUrl.replace(/^https?:\/\//, '');
+    }
+
     if (!this.mediaId && !this.imdbId) {
       window.location.href = 'index.html';
       return;

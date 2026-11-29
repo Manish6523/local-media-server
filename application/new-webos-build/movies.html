@@ -57,13 +57,28 @@
         <i data-lucide="film" class="w-5 h-5 shrink-0"></i>
         <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Movies</span>
       </a>
-      <a href="series.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Series">
+      <a href="series.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
         <i data-lucide="tv" class="w-5 h-5 shrink-0"></i>
         <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Series</span>
       </a>
+      <a id="btn-settings" href="settings.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
+        <i data-lucide="sliders-horizontal" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Settings</span>
+      </a>
     </nav>
 
-    <div class="w-full"></div>
+    <div class="flex flex-col gap-2.5 w-full">
+      <button id="btn-refresh" onclick="window.location.reload()" class="nav-pill focusable flex items-center gap-4 px-3.5 py-2.5 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden transition-all duration-300">
+        <i data-lucide="rotate-cw" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Refresh</span>
+      </button>
+      <a id="btn-server-pill" href="settings.html" class="focusable flex items-center gap-4 px-3.5 py-2.5 rounded-2xl text-[11px] font-mono-tag text-white/80 w-full overflow-hidden hover:text-white">
+        <div class="w-5 h-5 flex items-center justify-center shrink-0">
+          <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,1)]"></span>
+        </div>
+        <span id="label-server-ip" class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300 truncate">10.253.193.203:2886</span>
+      </a>
+    </div>
   </aside>
 
   <!-- Movies Catalog Content -->

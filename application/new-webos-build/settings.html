@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>VidLock — Settings</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .apple-card {
+      background: rgba(255, 255, 255, 0.06);
+      backdrop-filter: blur(28px) saturate(150%);
+      -webkit-backdrop-filter: blur(28px) saturate(150%);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .apple-glass {
+      background: rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(24px) saturate(160%);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+    }
+  </style>
+</head>
+<body class="bg-[#0b0c10] text-white w-full min-h-screen relative select-none overflow-x-hidden">
+
+  <!-- Subtle Ambient Glow Background -->
+  <div class="fixed inset-0 z-0 pointer-events-none overflow-hidden">
+    <div class="absolute -top-40 -left-20 w-[600px] h-[600px] rounded-full bg-violet-600/10 blur-[140px]"></div>
+    <div class="absolute bottom-0 right-0 w-[550px] h-[550px] rounded-full bg-sky-500/10 blur-[150px]"></div>
+  </div>
+
+  <!-- Left Sidebar -->
+  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/90 via-black/60 to-transparent backdrop-blur-md">
+    <div class="flex items-center gap-4 pl-0.5">
+      <div class="w-11 h-11 rounded-2xl bg-white/10 border border-white/20 p-2 flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
+        <img src="icon.png" alt="VidLock" class="w-full h-full object-contain filter grayscale contrast-125 brightness-150">
+      </div>
+      <span class="font-display text-xl font-bold tracking-tight text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300 whitespace-nowrap sidebar-label">VidLock</span>
+    </div>
+
+    <nav class="flex flex-col gap-3 w-full">
+      <a href="index.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
+        <i data-lucide="home" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Home</span>
+      </a>
+      <a href="movies.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
+        <i data-lucide="film" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Movies</span>
+      </a>
+      <a href="series.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
+        <i data-lucide="tv" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Series</span>
+      </a>
+      <a id="btn-settings" href="settings.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 active-tab w-full overflow-hidden">
+        <i data-lucide="sliders-horizontal" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Settings</span>
+      </a>
+    </nav>
+
+    <div class="flex flex-col gap-2.5 w-full">
+      <button id="btn-refresh" onclick="window.location.reload()" class="nav-pill focusable flex items-center gap-4 px-3.5 py-2.5 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden transition-all duration-300">
+        <i data-lucide="rotate-cw" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Refresh</span>
+      </button>
+      <a id="btn-server-pill" href="settings.html" class="focusable flex items-center gap-4 px-3.5 py-2.5 rounded-2xl text-[11px] font-mono-tag text-white/80 w-full overflow-hidden hover:text-white">
+        <div class="w-5 h-5 flex items-center justify-center shrink-0">
+          <span id="sidebar-status-dot" class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,1)]"></span>
+        </div>
+        <span id="label-server-ip" class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300 truncate">10.253.193.203:2886</span>
+      </a>
+    </div>
+  </aside>
+
+  <!-- Main Settings Content -->
+  <main class="relative z-10 w-full flex flex-col pl-24 sm:pl-28 md:pl-32 pr-8 sm:pr-12 md:pr-16 pt-10 pb-24 max-w-7xl">
+
+    <!-- Header -->
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-white/10 mb-8">
+      <div>
+        <h1 class="font-display text-4xl sm:text-5xl font-bold text-white tracking-tight">Settings</h1>
+        <p class="text-xs sm:text-sm text-white/55 mt-1.5">Configure your VidLock LAN server, library, and TV playback preferences</p>
+      </div>
+      <div id="conn-badge" class="inline-flex items-center gap-2 px-4 py-2 rounded-full apple-glass text-xs font-medium text-white/85 shrink-0">
+        <span id="conn-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+        <span id="conn-text">Checking server...</span>
+      </div>
+    </div>
+
+    <!-- Settings Grid -->
+    <div id="settings-grid" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- Left Column (7 cols): Server Host + Playback Preferences -->
+      <div class="lg:col-span-7 flex flex-col gap-6">
+
+        <!-- 1. Server Connection Card -->
+        <section class="apple-card rounded-3xl p-6 sm:p-7 flex flex-col gap-5">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center">
+                <i data-lucide="server" class="w-5 h-5 text-white"></i>
+              </div>
+              <div>
+                <h2 class="font-display text-lg font-bold text-white">Server Host</h2>
+                <p class="text-xs text-white/55">LAN address of your VidLock media server</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <label for="input-server-ip" class="text-[11px] font-mono-tag uppercase tracking-wider text-white/55">Server Address</label>
+            <input id="input-server-ip" type="text" value="http://10.253.193.203:2886"
+              class="focusable w-full px-4 py-3.5 rounded-2xl bg-black/35 border border-white/15 text-white font-mono text-sm outline-none transition-all">
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span class="text-xs text-white/50 mr-1">Presets:</span>
+            <button class="btn-preset focusable px-3.5 py-2 rounded-full apple-glass text-xs font-mono text-white/90" data-ip="http://10.253.193.203:2886">
+              Wi-Fi (10.253.193.203)
+            </button>
+            <button class="btn-preset focusable px-3.5 py-2 rounded-full apple-glass text-xs font-mono text-white/90" data-ip="http://localhost:2886">
+              localhost:2886
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/10">
+            <span id="server-status-msg" class="text-xs font-medium text-white/70">Ready</span>
+            <div class="flex items-center gap-3">
+              <button id="btn-test-connection" class="focusable px-5 py-2.5 rounded-full apple-glass text-xs font-semibold text-white">
+                Test Connection
+              </button>
+              <button id="btn-save-server" class="focusable px-6 py-2.5 rounded-full bg-white text-black font-bold text-xs shadow-lg">
+                Save & Connect
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Playback & Library Preferences -->
+        <section class="apple-card rounded-3xl p-6 sm:p-7 flex flex-col gap-4">
+          <div class="flex items-center gap-3 pb-2">
+            <div class="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center">
+              <i data-lucide="sparkles" class="w-5 h-5 text-white"></i>
+            </div>
+            <div>
+              <h2 class="font-display text-lg font-bold text-white">Playback & Experience</h2>
+              <p class="text-xs text-white/55">Customize TV navigation and server behavior</p>
+            </div>
+          </div>
+
+          <!-- Toggle: Auto-Play Background Previews -->
+          <button id="toggle-auto-trailer" class="focusable w-full flex items-center justify-between p-4 rounded-2xl bg-white/[0.04] border border-white/10 text-left">
+            <div class="pr-4">
+              <div class="text-sm font-semibold text-white">Background Video Previews</div>
+              <div class="text-xs text-white/55 mt-0.5">Auto-play muted preview clip on movie & series detail pages</div>
+            </div>
+            <span id="badge-auto-trailer" class="px-3.5 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider shrink-0 bg-white/15 text-white/80">
+              Loading
+            </span>
+          </button>
+
+          <!-- Toggle: Show Offline Media -->
+          <button id="toggle-offline-media" class="focusable w-full flex items-center justify-between p-4 rounded-2xl bg-white/[0.04] border border-white/10 text-left">
+            <div class="pr-4">
+              <div class="text-sm font-semibold text-white">Show Offline Media</div>
+              <div class="text-xs text-white/55 mt-0.5">Display titles from disconnected external drives</div>
+            </div>
+            <span id="badge-offline-media" class="px-3.5 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider shrink-0 bg-white/15 text-white/80">
+              Loading
+            </span>
+          </button>
+
+          <!-- Toggle: Auto-Rotate Home Billboard (Local TV Pref) -->
+          <button id="toggle-auto-rotate" class="focusable w-full flex items-center justify-between p-4 rounded-2xl bg-white/[0.04] border border-white/10 text-left">
+            <div class="pr-4">
+              <div class="text-sm font-semibold text-white">Auto-Rotate Home Hero</div>
+              <div class="text-xs text-white/55 mt-0.5">Cycle featured titles automatically every 14 seconds on Home</div>
+            </div>
+            <span id="badge-auto-rotate" class="px-3.5 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider shrink-0 bg-white text-black">
+              ON
+            </span>
+          </button>
+        </section>
+
+      </div>
+
+      <!-- Right Column (5 cols): Library Stats, Scan & System Info -->
+      <div class="lg:col-span-5 flex flex-col gap-6">
+
+        <!-- 3. Library & Scan Card -->
+        <section class="apple-card rounded-3xl p-6 sm:p-7 flex flex-col gap-5">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center">
+                <i data-lucide="folder-sync" class="w-5 h-5 text-white"></i>
+              </div>
+              <div>
+                <h2 class="font-display text-lg font-bold text-white">Media Library</h2>
+                <p id="last-scan-label" class="text-xs text-white/55">Last scan: --</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stats Grid -->
+          <div class="grid grid-cols-2 gap-3">
+            <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10">
+              <div class="text-[11px] text-white/50 uppercase font-mono-tag">Movies</div>
+              <div id="stat-movies" class="font-display text-2xl font-bold text-white mt-0.5">--</div>
+            </div>
+            <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10">
+              <div class="text-[11px] text-white/50 uppercase font-mono-tag">TV Series</div>
+              <div id="stat-shows" class="font-display text-2xl font-bold text-white mt-0.5">--</div>
+            </div>
+            <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10">
+              <div class="text-[11px] text-white/50 uppercase font-mono-tag">Episodes</div>
+              <div id="stat-episodes" class="font-display text-2xl font-bold text-white mt-0.5">--</div>
+            </div>
+            <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10">
+              <div class="text-[11px] text-white/50 uppercase font-mono-tag">Favorites</div>
+              <div id="stat-favorites" class="font-display text-2xl font-bold text-white mt-0.5">--</div>
+            </div>
+          </div>
+
+          <!-- Media Paths -->
+          <div class="flex flex-col gap-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-mono-tag uppercase tracking-wider text-white/50">Library Folders</span>
+              <button id="btn-toggle-folder-browser" class="focusable px-3 py-1 rounded-full apple-glass text-[11px] font-semibold text-white flex items-center gap-1.5">
+                <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
+                <span>Add Folder</span>
+              </button>
+            </div>
+
+            <div id="media-paths-list" class="flex flex-col gap-2">
+              <div class="text-xs font-mono text-white/60 bg-black/30 rounded-xl p-3 border border-white/10">Loading...</div>
+            </div>
+
+            <!-- Inline Server Folder Browser (No Popup) -->
+            <div id="folder-browser-panel" class="hidden flex flex-col gap-3 p-3.5 rounded-2xl bg-black/45 border border-white/15 mt-1">
+              <div class="flex items-center justify-between gap-2">
+                <button id="fb-btn-up" class="focusable px-3 py-1.5 rounded-xl apple-glass text-xs font-semibold text-white flex items-center gap-1.5 shrink-0">
+                  <i data-lucide="arrow-up" class="w-3.5 h-3.5"></i>
+                  <span>Up</span>
+                </button>
+                <span id="fb-current-path" class="text-[11px] font-mono text-white/80 truncate flex-1 px-1">C:\</span>
+                <button id="fb-btn-home" class="focusable px-2.5 py-1.5 rounded-xl apple-glass text-[11px] font-semibold text-white/90 shrink-0 flex items-center gap-1">
+                  <i data-lucide="home" class="w-3 h-3"></i>
+                  <span>Home</span>
+                </button>
+                <button id="fb-btn-drive-c" class="focusable px-2.5 py-1.5 rounded-xl apple-glass text-[11px] font-mono text-white/80 shrink-0">C:\</button>
+                <button id="fb-btn-drive-d" class="focusable px-2.5 py-1.5 rounded-xl apple-glass text-[11px] font-mono text-white/80 shrink-0">D:\</button>
+              </div>
+
+              <div id="fb-list" class="flex flex-col gap-2 max-h-52 overflow-y-auto overflow-x-hidden px-3 py-2 -mx-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <!-- Populated dynamically from /api/browse-fs -->
+              </div>
+
+              <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                <span id="fb-video-hint" class="text-[11px] text-white/55 truncate">0 videos here</span>
+                <button id="fb-btn-add-current" class="focusable px-4 py-2 rounded-xl bg-white text-black font-bold text-xs shrink-0">
+                  Select This Folder
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <p id="scan-progress-detail" class="hidden text-[11px] font-mono text-white/60 truncate px-1"></p>
+            <button id="btn-scan-library" class="focusable w-full py-3.5 px-4 rounded-2xl bg-white text-black font-bold text-xs flex items-center justify-center gap-2 shadow-lg overflow-hidden">
+              <i data-lucide="refresh-cw" id="scan-icon" class="w-4 h-4 shrink-0"></i>
+              <span id="scan-btn-text" class="truncate">Scan Library Now</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 4. System & Hardware Transcoder Info -->
+        <section class="apple-card rounded-3xl p-6 sm:p-7 flex flex-col gap-4">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center">
+              <i data-lucide="cpu" class="w-5 h-5 text-white"></i>
+            </div>
+            <div>
+              <h2 class="font-display text-lg font-bold text-white">Server & GPU</h2>
+              <p class="text-xs text-white/55">Host hardware transcoding details</p>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-2.5 text-xs">
+            <div class="flex items-center justify-between py-2 border-b border-white/10">
+              <span class="text-white/55">Platform</span>
+              <span id="sys-platform" class="font-mono text-white/90">--</span>
+            </div>
+            <div class="flex items-center justify-between py-2 border-b border-white/10">
+              <span class="text-white/55">GPU Accelerator</span>
+              <span id="sys-gpu" class="font-mono text-white/90 truncate max-w-[200px]">--</span>
+            </div>
+            <div class="flex items-center justify-between py-2 border-b border-white/10">
+              <span class="text-white/55">Video Encoder</span>
+              <span id="sys-encoder" class="font-mono text-emerald-300">--</span>
+            </div>
+            <div class="flex items-center justify-between py-2">
+              <span class="text-white/55">Server Version</span>
+              <span id="sys-version" class="font-mono text-white/90">--</span>
+            </div>
+          </div>
+
+          <button id="btn-reset-defaults" class="focusable w-full py-3 rounded-2xl apple-glass text-xs font-semibold text-white/85 hover:text-white mt-1">
+            Reset Local TV Preferences
+          </button>
+        </section>
+
+      </div>
+    </div>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="nav.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>
