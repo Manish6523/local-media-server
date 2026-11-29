@@ -1,0 +1,18 @@
+{
+  "id": "com.vidlock.tv",
+  "version": "0.2.2",
+  "vendor": "Manish",
+  "type": "web",
+  "main": "index.html",
+  "title": "VidLock",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "resolution": "1920x1080",
+  "requiredPermissions": [
+    "network",
+    "media"
+  ],
+  "accessibility": {
+    "supportsAudioGuidance": false
+  }
+}

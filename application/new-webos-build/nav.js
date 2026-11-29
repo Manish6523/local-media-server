@@ -1,0 +1,274 @@
+// Spatial Navigation Engine for LG webOS TV Remote & D-pad
+class SpatialNav {
+  constructor() {
+    this.focusIndex = 0;
+    this.elements = [];
+    this.onFocusChangeCallbacks = [];
+    this.lastContentElement = null; // Remembers exact card position when entering sidebar
+    this.initListeners();
+  }
+
+  scan() {
+    // Only scan visible focusables
+    this.elements = Array.from(document.querySelectorAll('.focusable:not([disabled])'))
+      .filter(el => {
+        const style = window.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+      });
+
+    if (this.elements.length > 0 && !this.getCurrent()) {
+      // Prefer focusing content (Hero button or first card) over sidebar on initial scan
+      const defaultContentEl = document.getElementById('hero-btn-play') || document.querySelector('.media-card');
+      const preferredIdx = defaultContentEl ? this.elements.indexOf(defaultContentEl) : 0;
+      this.focus(preferredIdx !== -1 ? preferredIdx : 0);
+    }
+  }
+
+  getCurrent() {
+    return document.querySelector('.focusable.focused');
+  }
+
+  focus(index) {
+    if (index < 0 || index >= this.elements.length) return;
+    this.elements.forEach(el => el.classList.remove('focused'));
+    const target = this.elements[index];
+    if (target) {
+      target.classList.add('focused');
+      this.focusIndex = index;
+      this.onFocusChangeCallbacks.forEach(cb => cb(target));
+      
+      // Remember last focused element in content area (so Right from sidebar returns to it)
+      if (!target.closest('#sidebar-nav')) {
+        this.lastContentElement = target;
+      }
+
+      // Auto-expand sidebar when focused inside it
+      const sidebar = document.getElementById('sidebar-nav');
+      if (sidebar) {
+        if (target.closest('#sidebar-nav')) {
+          sidebar.classList.add('sidebar-expanded');
+        } else {
+          sidebar.classList.remove('sidebar-expanded');
+        }
+      }
+
+      // Auto-scroll target into view
+      if (target.closest('#hero-stage')) {
+        // When focusing hero buttons, scroll window completely to the top (0, 0)
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (target.classList.contains('media-card')) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      } else if (!target.closest('#sidebar-nav')) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+      }
+    }
+  }
+
+  onFocusChange(cb) {
+    this.onFocusChangeCallbacks.push(cb);
+  }
+
+  move(direction) {
+    this.scan();
+    const current = this.getCurrent();
+    if (!current) {
+      this.focus(0);
+      return;
+    }
+
+    const curRect = current.getBoundingClientRect();
+    const curCenter = {
+      x: curRect.left + curRect.width / 2,
+      y: curRect.top + curRect.height / 2
+    };
+
+    // If navigating vertically (UP / DOWN)
+    if (direction === 'up' || direction === 'down') {
+      const isDown = direction === 'down';
+      const isCurrentInSidebar = current.closest('#sidebar-nav') !== null;
+      
+      // 1. Gather candidates strictly in the SAME container zone (Sidebar stays in Sidebar; Content stays in Content)
+      const candidates = this.elements.filter(el => {
+        if (el === current) return false;
+        const elInSidebar = el.closest('#sidebar-nav') !== null;
+        if (isCurrentInSidebar !== elInSidebar) return false; // Prevent jumping between sidebar and content on Up/Down
+
+        const r = el.getBoundingClientRect();
+        const rCenterY = r.top + r.height / 2;
+        return isDown ? (rCenterY > curCenter.y + 10) : (rCenterY < curCenter.y - 10);
+      });
+
+      if (candidates.length === 0) return;
+
+      // 2. Find the closest vertical row level (min dy)
+      let minRowDy = Infinity;
+      candidates.forEach(el => {
+        const r = el.getBoundingClientRect();
+        const dy = Math.abs((r.top + r.height / 2) - curCenter.y);
+        if (dy < minRowDy) minRowDy = dy;
+      });
+
+      // 3. Filter candidates belonging to that next immediate row (within a row tolerance band of 60px)
+      const rowCandidates = candidates.filter(el => {
+        const r = el.getBoundingClientRect();
+        const dy = Math.abs((r.top + r.height / 2) - curCenter.y);
+        return Math.abs(dy - minRowDy) < 60;
+      });
+
+      // 4. In that next row, pick the element closest horizontally (or nearest X overlap)
+      let bestEl = null;
+      let bestDx = Infinity;
+      rowCandidates.forEach(el => {
+        const r = el.getBoundingClientRect();
+        const elCenterX = r.left + r.width / 2;
+        const dx = Math.abs(elCenterX - curCenter.x);
+        if (dx < bestDx) {
+          bestDx = dx;
+          bestEl = el;
+        }
+      });
+
+      if (bestEl) {
+        const idx = this.elements.indexOf(bestEl);
+        this.focus(idx);
+      }
+      return;
+    }
+
+    // Horizontal navigation (LEFT / RIGHT)
+    const isRight = direction === 'right';
+    const isSidebarItem = current.closest('#sidebar-nav') !== null;
+
+    // If on sidebar and pressing RIGHT -> restore the exact card you were on
+    if (isSidebarItem && isRight) {
+      let targetEl = null;
+
+      // 1. Check if the card you left is still visible on screen
+      if (this.lastContentElement && this.elements.includes(this.lastContentElement)) {
+        targetEl = this.lastContentElement;
+      }
+
+      // 2. Fallback: find the card currently closest vertically to the sidebar button
+      if (!targetEl) {
+        let bestDy = Infinity;
+        this.elements.forEach(el => {
+          if (el.closest('#sidebar-nav')) return;
+          const r = el.getBoundingClientRect();
+          // Prefer cards that are in current viewport
+          if (r.top >= -100 && r.bottom <= window.innerHeight + 100) {
+            const dy = Math.abs((r.top + r.height / 2) - curCenter.y);
+            if (dy < bestDy) {
+              bestDy = dy;
+              targetEl = el;
+            }
+          }
+        });
+      }
+
+      // 3. Fallback to any content card or hero button
+      if (!targetEl) {
+        targetEl = document.querySelector('.media-card') || document.getElementById('hero-btn-play');
+      }
+
+      if (targetEl) {
+        const idx = this.elements.indexOf(targetEl);
+        if (idx !== -1) {
+          this.focus(idx);
+          return;
+        }
+      }
+    }
+
+    // If on leftmost card or element and pressing LEFT -> open and focus the active sidebar nav pill
+    if (!isSidebarItem && !isRight) {
+      const isLeftmost = !this.elements.some(el => {
+        if (el === current || el.closest('#sidebar-nav')) return false;
+        const r = el.getBoundingClientRect();
+        return r.left < curRect.left - 20 && Math.abs((r.top + r.height/2) - curCenter.y) < Math.max(curRect.height, r.height) * 0.75;
+      });
+
+      if (isLeftmost) {
+        const activeNavPill = document.querySelector('#sidebar-nav .nav-pill.active-tab') || document.querySelector('#sidebar-nav .nav-pill');
+        if (activeNavPill) {
+          const idx = this.elements.indexOf(activeNavPill);
+          if (idx !== -1) {
+            this.focus(idx);
+            return;
+          }
+        }
+      }
+    }
+
+    let bestEl = null;
+    let bestDist = Infinity;
+
+    this.elements.forEach(el => {
+      if (el === current) return;
+      const r = el.getBoundingClientRect();
+      const rCenterX = r.left + r.width / 2;
+      const rCenterY = r.top + r.height / 2;
+
+      const dx = rCenterX - curCenter.x;
+      const dy = rCenterY - curCenter.y;
+
+      // Must be on approximately the same vertical row
+      const isSameRow = Math.abs(dy) < Math.max(curRect.height, r.height) * 0.75;
+      const inDirection = isRight ? (dx > 10) : (dx < -10);
+
+      if (isSameRow && inDirection) {
+        const dist = Math.abs(dx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestEl = el;
+        }
+      }
+    });
+
+    if (bestEl) {
+      const idx = this.elements.indexOf(bestEl);
+      this.focus(idx);
+    }
+  }
+
+  initListeners() {
+    window.addEventListener('keydown', (e) => {
+      const keyCode = e.keyCode;
+      const key = e.key;
+
+      // LG webOS & D-Pad Arrow Keys
+      if (key === 'ArrowUp' || keyCode === 38) {
+        e.preventDefault();
+        this.move('up');
+      } else if (key === 'ArrowDown' || keyCode === 40) {
+        e.preventDefault();
+        this.move('down');
+      } else if (key === 'ArrowLeft' || keyCode === 37) {
+        e.preventDefault();
+        this.move('left');
+      } else if (key === 'ArrowRight' || keyCode === 39) {
+        e.preventDefault();
+        this.move('right');
+      } else if (key === 'Enter' || keyCode === 13) {
+        e.preventDefault();
+        const cur = this.getCurrent();
+        if (cur) cur.click();
+      } else if (key === 'Escape' || key === 'Backspace' || key === 'XF86Back' || keyCode === 461) {
+        e.preventDefault();
+        if (window.onTVBack) window.onTVBack();
+      }
+    });
+
+    // LG Magic Remote Pointer hover support
+    document.addEventListener('mouseover', (e) => {
+      const target = e.target.closest('.focusable');
+      if (target && !target.classList.contains('focused')) {
+        this.scan();
+        const idx = this.elements.indexOf(target);
+        if (idx !== -1) this.focus(idx);
+      }
+    });
+  }
+}
+
+window.nav = new SpatialNav();

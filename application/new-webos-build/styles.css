@@ -1,0 +1,237 @@
+/* VidLock LG webOS TV — Complete Styling with Player & Details Modal */
+@import url('https://fonts.googleapis.com/css2?family=Syne:wght@500;700;800&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Space+Grotesk:wght@500;700&display=swap');
+@import url('https://api.fontshare.com/v2/css?f[]=clash-display@500,600,700&display=swap');
+
+:root {
+  --font-display: 'Clash Display', 'Syne', system-ui, -apple-system, sans-serif;
+  --font-accent: 'Syne', sans-serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Space Grotesk', monospace;
+  
+  --bg-deep: #0b0c10;
+  --accent-glow: rgba(139, 92, 246, 0.45);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-deep);
+  color: #ffffff;
+  overflow-x: hidden;
+  overflow-y: auto;
+  position: relative;
+  scrollbar-width: none; /* Hide scrollbar for TV */
+}
+
+body::-webkit-scrollbar {
+  display: none;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.font-accent {
+  font-family: var(--font-accent);
+}
+
+.font-mono-tag {
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+}
+
+/* Glassmorphism & Translucency (Clean, luminous glass without dirty shadows) */
+.glass-panel {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 100%);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: none !important;
+}
+
+.glass-pill {
+  background: rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: none !important;
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Bright, Soft Cinema Vignettes (Artwork is fully visible & vibrant) */
+.hero-vignette-left {
+  background: linear-gradient(
+    90deg,
+    rgba(11, 12, 16, 0.88) 0%,
+    rgba(11, 12, 16, 0.65) 30%,
+    rgba(11, 12, 16, 0.20) 65%,
+    transparent 100%
+  );
+}
+
+.hero-vignette-bottom {
+  background: linear-gradient(
+    0deg,
+    rgba(11, 12, 16, 0.95) 0%,
+    rgba(11, 12, 16, 0.40) 25%,
+    transparent 100%
+  );
+}
+
+/* Focused Element State (LG Magic Remote & D-pad Spatial Focus) */
+.focusable {
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+              background 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+              color 0.2s ease;
+  outline: none !important;
+  cursor: pointer;
+}
+
+.focusable.focused {
+  transform: translateY(-3px) scale3d(1.04, 1.04, 1) !important;
+  box-shadow: 0 0 0 1.5px #ffffff, 0 0 24px rgba(255, 255, 255, 0.4) !important;
+  z-index: 50 !important;
+}
+
+/* Hero Button Focus States */
+.hero-play-btn.focused {
+  background: #ffffff !important;
+  color: #000000 !important;
+  transform: translateY(-3px) scale3d(1.05, 1.05, 1) !important;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 30px rgba(255, 255, 255, 0.5) !important;
+}
+
+.hero-play-btn.focused .play-icon {
+  fill: #000000 !important;
+  color: #000000 !important;
+}
+
+.hero-secondary-btn.focused {
+  background: rgba(255, 255, 255, 0.20) !important;
+  color: #ffffff !important;
+  transform: translateY(-3px) scale3d(1.05, 1.05, 1) !important;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 24px rgba(255, 255, 255, 0.3) !important;
+}
+
+/* Netflix-Style Left Navigation Sidebar */
+#sidebar-nav {
+  transition: width 0.35s cubic-bezier(0.16, 1, 0.3, 1),
+              background 0.35s ease,
+              box-shadow 0.35s ease;
+}
+
+#sidebar-nav.sidebar-expanded,
+#sidebar-nav:focus-within {
+  width: 16rem !important; /* 256px expanded */
+  background: rgba(11, 12, 16, 0.96) !important;
+  box-shadow: 20px 0 60px rgba(0, 0, 0, 0.85);
+}
+
+#sidebar-nav.sidebar-expanded .sidebar-label,
+#sidebar-nav:focus-within .sidebar-label {
+  opacity: 1 !important;
+}
+
+/* Nav Item Focus & Smooth Icon Expansion in Sidebar */
+.nav-pill {
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  letter-spacing: 0.01em;
+}
+
+.nav-pill i, .nav-pill svg {
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.nav-pill.active-tab {
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.nav-pill.active-tab i, .nav-pill.active-tab svg {
+  color: #ffffff;
+  stroke: #ffffff;
+}
+
+.nav-pill.focused,
+#btn-search.focused,
+#btn-settings.focused,
+#btn-server-pill.focused {
+  background: #ffffff !important;
+  color: #000000 !important;
+  transform: scale3d(1.04, 1.04, 1) !important;
+  box-shadow: 0 0 20px rgba(255, 255, 255, 0.5) !important;
+  z-index: 50 !important;
+}
+
+.nav-pill.focused i, .nav-pill.focused svg,
+#btn-search.focused i, #btn-search.focused svg,
+#btn-settings.focused i, #btn-settings.focused svg {
+  color: #000000 !important;
+  stroke: #000000 !important;
+  transform: scale(1.15);
+}
+
+.nav-pill.focused span,
+#btn-search.focused span,
+#btn-settings.focused span,
+#btn-server-pill.focused span {
+  color: #000000 !important;
+  font-weight: 700;
+}
+
+/* Media Card Hover & Focus — Clean White Border Ring, ZERO Cut Corners */
+.media-card {
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform, box-shadow;
+  outline: none !important;
+  border: 2px solid transparent !important;
+  background-clip: padding-box;
+}
+
+.media-card.focused {
+  transform: translateY(-8px) scale3d(1.05, 1.05, 1) !important;
+  border-color: #ffffff !important;
+  box-shadow: 0 0 20px rgba(255, 255, 255, 0.45) !important;
+  z-index: 50 !important;
+}
+
+/* Scrubber Bar Progress */
+.scrubber-track {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 9999px;
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.scrubber-track.focused {
+  outline: 2px solid #ffffff;
+  box-shadow: 0 0 20px rgba(255, 255, 255, 0.5);
+}
+
+.scrubber-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #8b5cf6, #38bdf8);
+  border-radius: 9999px;
+  width: 0%;
+}

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>VidLock — Movies</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="bg-[#0b0c10] text-white w-full min-h-screen relative select-none">
+
+  <!-- Left Sidebar -->
+  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/90 via-black/60 to-transparent backdrop-blur-md">
+    <div class="flex items-center gap-4 pl-0.5">
+      <div class="w-11 h-11 rounded-2xl bg-white/10 border border-white/20 p-2 flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
+        <img src="icon.png" alt="VidLock" class="w-full h-full object-contain filter grayscale contrast-125 brightness-150">
+      </div>
+      <span class="font-display text-xl font-bold tracking-tight text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300 whitespace-nowrap sidebar-label">VidLock</span>
+    </div>
+
+    <nav class="flex flex-col gap-3 w-full">
+      <a href="index.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Home">
+        <i data-lucide="home" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Home</span>
+      </a>
+      <a href="movies.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 active-tab w-full overflow-hidden" title="Movies">
+        <i data-lucide="film" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Movies</span>
+      </a>
+      <a href="series.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Series">
+        <i data-lucide="tv" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Series</span>
+      </a>
+    </nav>
+
+    <div class="w-full"></div>
+  </aside>
+
+  <!-- Movies Grid View -->
+  <div class="relative z-10 w-full flex flex-col pl-24 sm:pl-28 md:pl-32 pr-8 sm:pr-12 md:pr-16 pt-10 pb-28">
+    <div class="flex items-center justify-between pb-6 border-b border-white/10 mb-8">
+      <div>
+        <h1 class="font-display text-4xl font-bold text-white tracking-tight">Movies</h1>
+        <p id="movies-subtitle" class="text-xs text-white/50 mt-1">Feature films in your library</p>
+      </div>
+      <a href="index.html" class="focusable px-5 py-2.5 rounded-full glass-pill text-xs font-semibold text-white/80 flex items-center gap-2">
+        <i data-lucide="arrow-left" class="w-4 h-4"></i>
+        <span>Home</span>
+      </a>
+    </div>
+
+    <div id="movies-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-6"></div>
+  </div>
+
+  <script src="api.js"></script>
+  <script src="nav.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', async () => {
+      lucide.createIcons();
+      const feed = await window.API.getHomeFeed();
+      const movies = (feed.media || []).filter(m => m.type === 'movie');
+      document.getElementById('movies-subtitle').innerText = `${movies.length} movies available`;
+
+      const grid = document.getElementById('movies-grid');
+      movies.forEach(m => {
+        const card = document.createElement('a');
+        card.href = `detail.html?id=${m.id}`;
+        card.className = "media-card focusable relative rounded-2xl glass-panel border border-white/10 aspect-[2/3]";
+        card.innerHTML = `
+          <div class="w-full h-full rounded-2xl overflow-hidden relative">
+            <img src="${m.poster ? window.API.resolveUrl(m.poster) : ''}" alt="${m.title}" class="w-full h-full object-cover">
+            <div class="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-3.5">
+              <span class="text-xs font-bold text-white truncate drop-shadow">${m.title}</span>
+              <span class="text-[10px] text-white/70 font-mono drop-shadow">${m.year || 'Movie'}</span>
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+      });
+
+      window.nav.scan();
+      const firstCard = document.querySelector('.media-card');
+      if (firstCard) {
+        const idx = window.nav.elements.indexOf(firstCard);
+        if (idx !== -1) window.nav.focus(idx);
+      }
+    });
+  </script>
+</body>
+</html>
