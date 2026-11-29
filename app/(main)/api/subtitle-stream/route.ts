@@ -26,12 +26,15 @@ export async function GET(request: NextRequest) {
       return new NextResponse("File not found on disk", { status: 404 });
     }
 
-    // Use FFmpeg to extract subtitle track and output as WebVTT, shifting timestamps if start > 0
+    // Use FFmpeg to extract subtitle track and output as WebVTT.
+    // IMPORTANT: -ss MUST come after -i for subtitle extraction to preserve container timestamps.
+    // Using -copyts ensures output timestamps are absolute (not reset to 0 after seek).
     const ffmpegArgs = [
       "-v", "quiet",
-      ...(start > 0 ? ["-ss", start.toString()] : []),
       "-i", media.filepath,
+      ...(start > 0 ? ["-ss", start.toString()] : []),
       "-map", `0:${track}`,
+      "-copyts",
       "-f", "webvtt",
       "pipe:1"
     ];

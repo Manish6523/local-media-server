@@ -69,24 +69,30 @@
   </div>
 
   <!-- Up Next Credits Countdown Card (Series) -->
-  <div id="player-upnext-card" class="hidden absolute bottom-32 right-8 sm:right-12 z-30 w-80 rounded-2xl player-glass overflow-hidden flex flex-col shadow-2xl">
-    <div class="relative w-full aspect-video bg-black/50 overflow-hidden">
+  <div id="player-upnext-card" class="hidden absolute bottom-32 right-8 sm:right-12 z-30 w-[340px] rounded-2xl player-glass border border-white/15 overflow-hidden flex flex-col shadow-[0_24px_60px_rgba(0,0,0,0.75)] transition-all duration-300">
+    <div class="relative w-full aspect-video bg-black/60 overflow-hidden">
       <img id="player-upnext-thumb" src="" alt="" class="w-full h-full object-cover">
-      <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30"></div>
-      <span id="player-upnext-countdown" class="absolute top-2.5 left-3 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-[10px] font-mono font-bold uppercase tracking-wider text-white/95">Up Next in 15s</span>
-      <button id="player-upnext-cancel" class="focusable absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-[11px] font-semibold text-white/85 hover:text-white">
-        Cancel
-      </button>
-    </div>
-    <div class="p-4 flex flex-col gap-3">
-      <div class="min-w-0">
-        <div id="player-upnext-title" class="text-sm font-bold text-white truncate">Next Episode</div>
-        <div id="player-upnext-meta" class="text-xs text-white/60 truncate mt-0.5">Season 1 · Episode 2</div>
+      <div class="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/40"></div>
+      <div class="absolute top-3 left-3 flex items-center gap-2">
+        <span class="px-2.5 py-1 rounded-full bg-white text-black text-[10px] font-extrabold uppercase tracking-wider shadow">Up Next</span>
+        <span id="player-upnext-countdown" class="px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/10 text-[10px] font-mono font-bold text-white/95">in 20s</span>
       </div>
-      <a id="player-upnext-play" href="#" class="focusable w-full py-2.5 rounded-xl bg-white text-black text-xs font-bold flex items-center justify-center gap-2 shadow-lg">
+      <div class="absolute bottom-2.5 left-3.5 right-3.5 min-w-0">
+        <div id="player-upnext-meta" class="text-[11px] font-mono uppercase tracking-wider text-white/75 truncate">Season 1 · Episode 2</div>
+        <div id="player-upnext-title" class="text-sm font-bold text-white truncate drop-shadow mt-0.5">Next Episode</div>
+      </div>
+      <div class="absolute bottom-0 left-0 right-0 h-1 bg-white/20">
+        <div id="player-upnext-progress" class="h-full bg-white transition-all duration-500" style="width: 0%"></div>
+      </div>
+    </div>
+    <div class="p-3 bg-black/40 flex items-center gap-2.5">
+      <a id="player-upnext-play" href="#" class="focusable flex-1 py-2.5 px-3 rounded-xl bg-white text-black text-xs font-bold flex items-center justify-center gap-2 shadow-lg">
         <i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i>
         <span>Play Now</span>
       </a>
+      <button id="player-upnext-cancel" class="focusable px-4 py-2.5 rounded-xl bg-white/12 hover:bg-white/20 border border-white/10 text-xs font-semibold text-white/90">
+        Cancel
+      </button>
     </div>
   </div>
 

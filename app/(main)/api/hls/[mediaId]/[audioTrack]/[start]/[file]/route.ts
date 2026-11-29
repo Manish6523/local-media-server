@@ -21,9 +21,33 @@ interface ActiveTranscode {
   ffmpeg: ChildProcess;
   lastAccessed: number;
   dir: string;
+  actualStartSec: number;
 }
 
 const activeTranscodes = new Map<string, ActiveTranscode>();
+
+function findNearestKeyframeBefore(filepath: string, targetSec: number): number {
+  if (targetSec <= 0) return 0;
+  try {
+    const startWindow = Math.max(0, targetSec - 20);
+    const out = execSync(
+      `"${FFPROBE}" -v quiet -select_streams v:0 -read_intervals ${startWindow}%${targetSec + 0.25} -show_packets -show_entries packet=pts_time,flags -of csv=p=0 "${filepath}"`,
+      { timeout: 4000, encoding: "utf8" }
+    );
+    let bestPts = targetSec;
+    for (const line of out.split(/\r?\n/)) {
+      const [ptsStr, flags] = line.trim().split(",");
+      if (!ptsStr || !flags || !flags.includes("K")) continue;
+      const pts = parseFloat(ptsStr);
+      if (!isNaN(pts) && pts <= targetSec + 0.05) {
+        bestPts = pts;
+      }
+    }
+    return bestPts;
+  } catch {
+    return targetSec;
+  }
+}
  
 // Cache ffprobe pixel format results per filepath to avoid re-probing
 const pixelFormatCache = new Map<string, boolean>();
@@ -241,10 +265,13 @@ export async function GET(
         const audioCodec = detectAudioCodec(media.filepath, trackNum);
         const gpu = getDetectedGPU();
         const canCopyVideo = (videoInfo.codec === "h264" || videoInfo.codec === "avc") && !videoInfo.is10bit;
-        console.log(`[HLS] Spawning ${canCopyVideo ? 'Direct Stream (-c:v copy passthrough)' : gpu.label}${videoInfo.is10bit ? ' (10-bit)' : ''}${audioCodec !== 'aac' ? ` (audio: ${audioCodec})` : ''} segmenter for ${streamKey} — ${path.basename(media.filepath)}`);
+        const actualStartSec = (canCopyVideo && startSec > 0)
+          ? findNearestKeyframeBefore(media.filepath, startSec)
+          : startSec;
+        console.log(`[HLS] Spawning ${canCopyVideo ? 'Direct Stream (-c:v copy passthrough)' : gpu.label}${videoInfo.is10bit ? ' (10-bit)' : ''}${audioCodec !== 'aac' ? ` (audio: ${audioCodec})` : ''} segmenter for ${streamKey} (actualStart=${actualStartSec.toFixed(3)}s) — ${path.basename(media.filepath)}`);
         
         // Build FFmpeg args dynamically based on detected GPU and video capability
-        const ffmpegArgs = buildHlsArgs(gpu, media.filepath, startSec, trackNum, videoInfo, audioCodec, outDir, requestedFilePath);
+        const ffmpegArgs = buildHlsArgs(gpu, media.filepath, actualStartSec, trackNum, videoInfo, audioCodec, outDir, requestedFilePath);
         console.log(`[HLS] Full command: ffmpeg ${ffmpegArgs.join(" ")}`);
 
         const ffmpeg = spawn(FFMPEG, ffmpegArgs, { stdio: ["ignore", "pipe", "pipe"] });
@@ -264,7 +291,8 @@ export async function GET(
         activeTranscodes.set(streamKey, {
           ffmpeg,
           lastAccessed: Date.now(),
-          dir: outDir
+          dir: outDir,
+          actualStartSec,
         });
 
         // Wait up to 10 seconds for the playlist to be created
@@ -342,6 +370,8 @@ export async function GET(
       },
     });
 
+    const actualStartHeader = activeTranscodes.get(streamKey)?.actualStartSec ?? startSec;
+
     return new NextResponse(webStream, {
       status: 200,
       headers: {
@@ -349,6 +379,8 @@ export async function GET(
         "Content-Length": stat.size.toString(),
         "Cache-Control": file.endsWith(".m3u8") ? "no-cache, no-store" : "public, max-age=31536000",
         "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "X-HLS-Actual-Start",
+        "X-HLS-Actual-Start": actualStartHeader.toString(),
       },
     });
   } catch (err) {

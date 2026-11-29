@@ -43,6 +43,8 @@ class PlayerView {
     this.hlsInstance = null;
     this.hlsOffsetSec = 0;
     this.totalDurationSec = 0;
+    this.forceHls = false;
+    this.cueRafId = null;
 
     this.init();
   }
@@ -193,10 +195,13 @@ class PlayerView {
       }
 
       // Direct Play cannot decode EAC3/AC3/DTS/TrueHD in Chromium/webOS — auto-switch to HLS AAC transcode
-      if ((unsupportedAudio || info.streamingTier === 'transcode') && !this.hlsInstance) {
-        const video = document.getElementById('tv-video');
-        const curPos = Math.floor((video && video.currentTime) ? video.currentTime : (this.mediaItem?.watch_progress || 0));
-        this.startHlsStream(0, curPos, video ? video.paused : false);
+      if (unsupportedAudio || info.streamingTier === 'transcode') {
+        this.forceHls = true;
+        if (!this.hlsInstance) {
+          const video = document.getElementById('tv-video');
+          const curPos = Math.floor((video && video.currentTime) ? video.currentTime : (this.mediaItem?.watch_progress || 0));
+          this.startHlsStream(0, curPos, video ? video.paused : false);
+        }
       }
     } catch { /* ignore */ }
   }
@@ -272,10 +277,10 @@ class PlayerView {
 
     if (btnPlayPause) btnPlayPause.onclick = togglePlay;
     video.onclick = togglePlay;
-    video.onplay = () => { this.syncPlayPauseIcon(); bufferingEl?.classList.add('hidden'); };
-    video.onpause = () => this.syncPlayPauseIcon();
+    video.onplay = () => { this.syncPlayPauseIcon(); bufferingEl?.classList.add('hidden'); this.startCueLoop(); };
+    video.onpause = () => { this.syncPlayPauseIcon(); this.stopCueLoop(); };
     video.onwaiting = () => bufferingEl?.classList.remove('hidden');
-    video.onplaying = () => bufferingEl?.classList.add('hidden');
+    video.onplaying = () => { bufferingEl?.classList.add('hidden'); this.startCueLoop(); };
     video.onseeked = () => bufferingEl?.classList.add('hidden');
     video.onerror = () => {
       bufferingEl?.classList.add('hidden');
@@ -356,15 +361,28 @@ class PlayerView {
       btnUpNextCancel.onclick = () => {
         this.upNextDismissed = true;
         document.getElementById('player-upnext-card')?.classList.add('hidden');
+        window.nav.scan();
+        const playBtn = document.getElementById('player-btn-playpause');
+        const idx = playBtn ? window.nav.elements.indexOf(playBtn) : -1;
+        if (idx !== -1) window.nav.focus(idx);
       };
     }
 
     video.ontimeupdate = () => {
+      // For direct play: use video.duration directly
       if (!this.hlsInstance && video.duration && isFinite(video.duration)) {
         this.totalDurationSec = video.duration;
       }
+      // For HLS: duration may be NaN/Infinity on live window — use seekable range end as fallback
+      const seekableEnd = (video.seekable && video.seekable.length > 0)
+        ? video.seekable.end(video.seekable.length - 1)
+        : 0;
       const cur = this.hlsOffsetSec + video.currentTime;
-      const hlsEnd = (this.hlsInstance && video.duration && isFinite(video.duration)) ? (this.hlsOffsetSec + video.duration) : 0;
+      const hlsEnd = this.hlsInstance
+        ? (video.duration && isFinite(video.duration)
+            ? this.hlsOffsetSec + video.duration
+            : this.hlsOffsetSec + seekableEnd)
+        : 0;
       const dur = Math.max(this.totalDurationSec || 0, hlsEnd, cur);
       if (!dur) return;
       const pct = Math.min(100, (cur / dur) * 100);
@@ -381,16 +399,27 @@ class PlayerView {
       // Show Up Next Countdown Card during last 20 seconds of a TV series episode
       const upNextCard = document.getElementById('player-upnext-card');
       const upNextCountdown = document.getElementById('player-upnext-countdown');
+      const upNextProgress = document.getElementById('player-upnext-progress');
       const rem = dur - cur;
-      if (upNextCard && this.nextEpisode && this.autoNext && !this.upNextDismissed && !this.activeMenuType) {
-        if (rem > 0 && rem <= 20) {
-          if (upNextCountdown) upNextCountdown.innerText = `Up Next in ${Math.ceil(rem)}s`;
-          upNextCard.classList.remove('hidden');
-        } else {
+      const shouldShowUpNext = Boolean(
+        upNextCard && this.nextEpisode && this.autoNext && !this.upNextDismissed && !this.activeMenuType && rem > 0 && rem <= 20
+      );
+      if (upNextCard) {
+        const wasHidden = upNextCard.classList.contains('hidden');
+        if (shouldShowUpNext) {
+          if (upNextCountdown) upNextCountdown.innerText = `in ${Math.ceil(rem)}s`;
+          if (upNextProgress) upNextProgress.style.width = `${Math.min(100, Math.max(0, ((20 - rem) / 20) * 100))}%`;
+          if (wasHidden) {
+            upNextCard.classList.remove('hidden');
+            window.nav.scan();
+            const playNowBtn = document.getElementById('player-upnext-play');
+            const idx = playNowBtn ? window.nav.elements.indexOf(playNowBtn) : -1;
+            if (idx !== -1) window.nav.focus(idx);
+          }
+        } else if (!wasHidden) {
           upNextCard.classList.add('hidden');
+          window.nav.scan();
         }
-      } else if (upNextCard) {
-        upNextCard.classList.add('hidden');
       }
 
       // Render active WebVTT subtitle cue
@@ -453,7 +482,9 @@ class PlayerView {
       }
 
       // Instant D-Pad Seek when OSD is hidden (Left/Right seek without opening full bar)
-      if (!this.osdVisible && !this.activeMenuType) {
+      // Skip if Up Next card is visible so D-pad can switch between Play Now and Cancel
+      const upNextVisible = !document.getElementById('player-upnext-card')?.classList.contains('hidden');
+      if (!this.osdVisible && !this.activeMenuType && !upNextVisible) {
         if (key === 'ArrowLeft' || keyCode === 37) {
           e.preventDefault();
           e.stopPropagation();
@@ -501,7 +532,7 @@ class PlayerView {
     this.seekTo(target, deltaSec > 0 ? `+${deltaSec}s` : `${deltaSec}s`, openOsd);
   }
 
-  seekTo(targetSec, toastText = null, openOsd = true) {
+  async seekTo(targetSec, toastText = null, openOsd = true) {
     const video = document.getElementById('tv-video');
     const dur = this.totalDurationSec || (video ? video.duration : 0);
     if (!video || !dur) return;
@@ -512,10 +543,10 @@ class PlayerView {
       if (rel >= 0 && video.duration && rel <= video.duration) {
         video.currentTime = rel;
       } else {
-        // Restart HLS stream at target timestamp
+        // Restart HLS stream at target timestamp — await so hlsOffsetSec is correct before playback
         const track = this.availableAudioTracks[this.currentAudioIndex];
         const trackIndex = track ? track.index : 0;
-        this.startHlsStream(trackIndex, Math.floor(clamped), video.paused);
+        await this.startHlsStream(trackIndex, Math.floor(clamped), video.paused);
       }
     } else {
       video.currentTime = clamped;
@@ -770,8 +801,8 @@ class PlayerView {
         ], 'subs');
 
         const offsetText = `${this.subOffsetSec >= 0 ? '+' : ''}${this.subOffsetSec.toFixed(1)}s`;
-        addSegmentedRow(`Timing Sync (${offsetText})`, [
-          { id: 'sync-m', label: '-0.5s', active: false, onClick: () => { this.subOffsetSec = Math.round((this.subOffsetSec - 0.5) * 10) / 10; } },
+        addSegmentedRow(`Sync (${offsetText})`, [
+          { id: 'sync-m', label: '−0.5s', active: false, onClick: () => { this.subOffsetSec = Math.round((this.subOffsetSec - 0.5) * 10) / 10; } },
           { id: 'sync-r', label: 'Reset', active: this.subOffsetSec === 0, onClick: () => { this.subOffsetSec = 0; } },
           { id: 'sync-p', label: '+0.5s', active: false, onClick: () => { this.subOffsetSec = Math.round((this.subOffsetSec + 0.5) * 10) / 10; } }
         ], 'subs');
@@ -937,7 +968,7 @@ class PlayerView {
     }
   }
 
-  selectAudioTrack(idx) {
+  async selectAudioTrack(idx) {
     if (idx === this.currentAudioIndex) return;
     this.currentAudioIndex = idx;
     const track = this.availableAudioTracks[idx];
@@ -960,8 +991,8 @@ class PlayerView {
     if (bufferingEl) bufferingEl.classList.remove('hidden');
     this.showToast(`Switching audio to ${track.label || 'Track ' + (idx + 1)}...`);
 
-    // Track 0 (default) can use fast Direct Stream; non-default tracks use HLS audio remux/transcode
-    if (idx === 0) {
+    // Track 0 (default) can use Direct Stream only if audio codec is browser-native
+    if (idx === 0 && !this.forceHls) {
       this.hlsOffsetSec = 0;
       video.src = window.API.getStreamUrl(this.mediaId);
       video.addEventListener('loadedmetadata', () => {
@@ -971,10 +1002,11 @@ class PlayerView {
       return;
     }
 
-    this.startHlsStream(track.index, savedTime, wasPaused);
+    // await so hlsOffsetSec is correctly set from X-HLS-Actual-Start before playback begins
+    await this.startHlsStream(track.index, savedTime, wasPaused);
   }
 
-  startHlsStream(trackIndex, startSec, wasPaused = false) {
+  async startHlsStream(trackIndex, startSec, wasPaused = false) {
     const video = document.getElementById('tv-video');
     const bufferingEl = document.getElementById('player-buffering');
 
@@ -985,15 +1017,61 @@ class PlayerView {
     if (bufferingEl) bufferingEl.classList.remove('hidden');
 
     const hlsUrl = window.API.resolveUrl(`/api/hls/${this.mediaId}/${trackIndex}/${startSec}/playlist.m3u8`);
-    this.hlsOffsetSec = startSec;
+
+    // Pre-fetch playlist via GET (not HEAD) to read X-HLS-Actual-Start header.
+    // HEAD requests on streaming routes can silently fail or not flush headers in Next.js.
+    // We abort after reading headers so we don't consume the body.
+    let actualStart = startSec;
+    try {
+      const ctrl = new AbortController();
+      const fetchRes = await fetch(hlsUrl, { cache: 'no-store', signal: ctrl.signal });
+      const hdr = fetchRes.headers.get('X-HLS-Actual-Start');
+      ctrl.abort(); // discard body — we only needed the headers
+      if (hdr !== null) {
+        const parsed = parseFloat(hdr);
+        if (!isNaN(parsed)) actualStart = parsed;
+      }
+      console.log(`[HLS] requestedStart=${startSec} actualStart=${actualStart} drift=${(actualStart - startSec).toFixed(3)}s`);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn('[HLS] header pre-fetch failed, using requestedStart', err);
+      }
+    }
+    this.hlsOffsetSec = actualStart;
 
     if (window.Hls && window.Hls.isSupported()) {
-      const hls = new window.Hls({ enableWorker: true });
+      const self = this;
+      const hls = new window.Hls({
+        enableWorker: true,
+        xhrSetup: (xhr, url) => {
+          if (url.includes('playlist.m3u8')) {
+            xhr.addEventListener('load', () => {
+              const headerVal = xhr.getResponseHeader('X-HLS-Actual-Start');
+              if (headerVal !== null) {
+                const parsed = parseFloat(headerVal);
+                if (!isNaN(parsed) && parsed !== self.hlsOffsetSec) {
+                  console.log(`[HLS] xhrSetup correcting hlsOffsetSec: ${self.hlsOffsetSec} → ${parsed}`);
+                  self.hlsOffsetSec = parsed;
+                }
+              }
+            });
+          }
+        }
+      });
       this.hlsInstance = hls;
       hls.loadSource(hlsUrl);
       hls.attachMedia(video);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         if (!wasPaused) video.play().catch(() => {});
+      });
+      // After manifest loads, store total duration if available
+      hls.on(window.Hls.Events.LEVEL_LOADED, (_, data) => {
+        if (data && data.details && data.details.totalduration && isFinite(data.details.totalduration)) {
+          const estimated = actualStart + data.details.totalduration;
+          if (estimated > this.totalDurationSec) {
+            this.totalDurationSec = estimated;
+          }
+        }
       });
       hls.on(window.Hls.Events.ERROR, (_, data) => {
         if (data.fatal) {
@@ -1049,9 +1127,11 @@ class PlayerView {
 
   parseVtt(vttText) {
     const cues = [];
-    const blocks = vttText.replace(/\r\n/g, '\n').split(/\n\n+/);
+    const blocks = vttText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n{2,}/);
     const parseTimestamp = (ts) => {
-      const parts = ts.trim().replace(',', '.').split(':');
+      // Handle both HH:MM:SS.mmm and MM:SS.mmm formats, with comma or period decimal
+      const cleaned = ts.trim().replace(',', '.');
+      const parts = cleaned.split(':');
       if (parts.length === 3) {
         return parseFloat(parts[0]) * 3600 + parseFloat(parts[1]) * 60 + parseFloat(parts[2]);
       }
@@ -1061,23 +1141,28 @@ class PlayerView {
       return 0;
     };
 
-    blocks.forEach(block => {
+    for (const block of blocks) {
       const lines = block.trim().split('\n');
       const timeLineIdx = lines.findIndex(l => l.includes('-->'));
-      if (timeLineIdx === -1) return;
-      const [startStr, endStr] = lines[timeLineIdx].split('-->').map(s => s.trim().split(' ')[0]);
+      if (timeLineIdx === -1) continue;
+      // Strip position/alignment cue settings after the timestamps (e.g. "00:01:00.500 --> 00:01:02.000 align:center")
+      const timeLine = lines[timeLineIdx];
+      const arrowIdx = timeLine.indexOf('-->');
+      const startStr = timeLine.substring(0, arrowIdx).trim();
+      const afterArrow = timeLine.substring(arrowIdx + 3).trim();
+      const endStr = afterArrow.split(/\s+/)[0]; // Take only the timestamp, ignore cue settings
       const start = parseTimestamp(startStr);
       const end = parseTimestamp(endStr);
       const text = lines
         .slice(timeLineIdx + 1)
         .join('\n')
-        .replace(/\{[^}]+\}/g, '')
-        .replace(/<[^>]+>/g, '')
+        .replace(/\{[^}]+\}/g, '') // Strip SSA/ASS tags
+        .replace(/<[^>]+>/g, '')    // Strip VTT/HTML inline tags
         .trim();
-      if (text && !isNaN(start) && !isNaN(end)) {
+      if (text && !isNaN(start) && !isNaN(end) && end > start) {
         cues.push({ start, end, text });
       }
-    });
+    }
     return cues;
   }
 
@@ -1143,6 +1228,25 @@ class PlayerView {
     video.style.filter = filterMap[this.pictureMode] || 'none';
   }
 
+  startCueLoop() {
+    this.stopCueLoop();
+    const tick = () => {
+      const video = document.getElementById('tv-video');
+      if (video && !video.paused) {
+        this.renderActiveSubtitleCue(this.hlsOffsetSec + video.currentTime);
+        this.cueRafId = requestAnimationFrame(tick);
+      }
+    };
+    this.cueRafId = requestAnimationFrame(tick);
+  }
+
+  stopCueLoop() {
+    if (this.cueRafId) {
+      cancelAnimationFrame(this.cueRafId);
+      this.cueRafId = null;
+    }
+  }
+
   renderActiveSubtitleCue(curTime) {
     const overlay = document.getElementById('player-subtitle-overlay');
     const textEl = document.getElementById('player-subtitle-text');
@@ -1151,8 +1255,10 @@ class PlayerView {
     const isStylePreviewMode = this.activeMenuType === 'subs' && this.subMenuTab === 'style';
 
     if (this.currentSubIndex !== -1 && this.parsedCues.length > 0) {
-      const t = curTime + this.subOffsetSec;
-      const activeList = this.parsedCues.filter(c => t >= c.start && t <= c.end);
+      // subOffsetSec > 0 = subtitles appear later (delay) → subtract from curTime so we look up earlier cues
+      const t = curTime - this.subOffsetSec;
+      const activeList = this.parsedCues.filter(c => t >= c.start && t < c.end);
+
       if (activeList.length > 0) {
         textEl.innerText = activeList.map(c => c.text).join('\n');
         overlay.classList.remove('hidden');
