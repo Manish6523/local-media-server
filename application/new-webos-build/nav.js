@@ -189,7 +189,8 @@ class SpatialNav {
       const isLeftmost = !this.elements.some(el => {
         if (el === current || el.closest('#sidebar-nav')) return false;
         const r = el.getBoundingClientRect();
-        return r.left < curRect.left - 20 && Math.abs((r.top + r.height/2) - curCenter.y) < Math.max(curRect.height, r.height) * 0.75;
+        const verticalOverlap = Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top);
+        return r.left < curRect.left - 10 && verticalOverlap > 4;
       });
 
       if (isLeftmost) {
@@ -208,7 +209,7 @@ class SpatialNav {
     let bestDist = Infinity;
 
     this.elements.forEach(el => {
-      if (el === current) return;
+      if (el === current || el.closest('#sidebar-nav')) return;
       const r = el.getBoundingClientRect();
       const rCenterX = r.left + r.width / 2;
       const rCenterY = r.top + r.height / 2;
@@ -216,12 +217,13 @@ class SpatialNav {
       const dx = rCenterX - curCenter.x;
       const dy = rCenterY - curCenter.y;
 
-      // Must be on approximately the same vertical row
-      const isSameRow = Math.abs(dy) < Math.max(curRect.height, r.height) * 0.75;
+      // Must actually share vertical band (prevents tall poster cards from jumping to filter pills above)
+      const verticalOverlap = Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top);
+      const isSameRow = verticalOverlap > 4 || Math.abs(dy) < Math.min(curRect.height, r.height) * 0.5;
       const inDirection = isRight ? (dx > 10) : (dx < -10);
 
       if (isSameRow && inDirection) {
-        const dist = Math.abs(dx);
+        const dist = Math.abs(dx) + Math.abs(dy) * 0.5;
         if (dist < bestDist) {
           bestDist = dist;
           bestEl = el;

@@ -29,23 +29,21 @@
       -webkit-box-orient: vertical;
       overflow: hidden;
     }
-    /* Apple TV+ Luminous Scrims: keep artwork bright, only soften behind text */
+    /* Apple TV+ Luminous Scrims: keep artwork bright, only soften gently behind text */
     .apple-scrim-left {
       background: linear-gradient(
         90deg,
-        rgba(11, 12, 16, 0.82) 0%,
-        rgba(11, 12, 16, 0.50) 38%,
-        rgba(11, 12, 16, 0.10) 70%,
-        transparent 100%
+        rgba(11, 12, 16, 0.55) 0%,
+        rgba(11, 12, 16, 0.22) 28%,
+        transparent 52%
       );
     }
     .apple-scrim-bottom {
       background: linear-gradient(
         0deg,
-        #0b0c10 0%,
-        rgba(11, 12, 16, 0.72) 28%,
-        rgba(11, 12, 16, 0.18) 55%,
-        transparent 80%
+        rgba(11, 12, 16, 0.85) 0%,
+        rgba(11, 12, 16, 0.35) 22%,
+        transparent 45%
       );
     }
     /* Apple Frosted Glass Pill */
@@ -66,15 +64,15 @@
 
   <!-- Fullscreen Luminous Backdrop & Auto-Trailer -->
   <div id="detail-backdrop-container" class="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#0b0c10]">
-    <img id="detail-bg-img" src="" alt="" class="hero-bg-image absolute inset-0 w-full h-full object-cover object-center opacity-100 scale-100 transition-opacity duration-700 ease-in-out">
-    <video id="detail-trailer-video" muted loop playsinline class="absolute inset-0 w-full h-full object-cover opacity-0 pointer-events-none transition-opacity duration-700 ease-in-out"></video>
+    <img id="detail-bg-img" src="" alt="" class="hero-bg-image absolute inset-0 w-full h-full object-cover object-center opacity-100 brightness-110 scale-100 transition-opacity duration-700 ease-in-out">
+    <video id="detail-trailer-video" muted loop playsinline class="absolute inset-0 w-full h-full object-cover opacity-0 brightness-110 pointer-events-none transition-opacity duration-700 ease-in-out"></video>
     <!-- Soft Apple TV+ directional scrims so the artwork remains bright & vivid -->
     <div class="absolute inset-0 apple-scrim-left"></div>
     <div class="absolute inset-0 apple-scrim-bottom"></div>
   </div>
 
   <!-- Left Sidebar (Collapsible) -->
-  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/75 via-black/40 to-transparent backdrop-blur-md">
+  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/45 via-black/15 to-transparent backdrop-blur-md">
     <div class="flex items-center gap-4 pl-0.5">
       <div class="w-11 h-11 rounded-2xl bg-white/10 border border-white/20 p-2 flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
         <img src="icon.png" alt="VidLock" class="w-full h-full object-contain filter grayscale contrast-125 brightness-150">

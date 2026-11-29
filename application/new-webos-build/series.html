@@ -2,16 +2,45 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>VidLock — Series</title>
+  <title>VidLock — TV Series</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <link rel="stylesheet" href="styles.css">
+  <style>
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .apple-scrim-left {
+      background: linear-gradient(90deg, rgba(11, 12, 16, 0.58) 0%, rgba(11, 12, 16, 0.24) 30%, transparent 58%);
+    }
+    .apple-scrim-bottom {
+      background: linear-gradient(0deg, rgba(11, 12, 16, 0.88) 0%, rgba(11, 12, 16, 0.42) 30%, transparent 60%);
+    }
+    .apple-glass {
+      background: rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(28px) saturate(160%);
+      -webkit-backdrop-filter: blur(28px) saturate(160%);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+    .apple-card {
+      background: rgba(255, 255, 255, 0.07);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+  </style>
 </head>
-<body class="bg-[#0b0c10] text-white w-full min-h-screen relative select-none">
+<body class="bg-[#0b0c10] text-white w-full min-h-screen relative select-none overflow-x-hidden">
+
+  <!-- Fullscreen Luminous Ambient Spotlight Backdrop (Double-Buffered Crossfade) -->
+  <div class="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#0b0c10]">
+    <img id="catalog-bg-img-a" src="" alt="" class="absolute inset-0 w-full h-full object-cover object-center opacity-0 brightness-110 scale-105 transition-all duration-700 ease-out">
+    <img id="catalog-bg-img-b" src="" alt="" class="absolute inset-0 w-full h-full object-cover object-center opacity-0 brightness-110 scale-105 transition-all duration-700 ease-out">
+    <div class="absolute inset-0 apple-scrim-left"></div>
+    <div class="absolute inset-0 apple-scrim-bottom"></div>
+  </div>
 
   <!-- Left Sidebar -->
-  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/90 via-black/60 to-transparent backdrop-blur-md">
+  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/45 via-black/15 to-transparent backdrop-blur-md">
     <div class="flex items-center gap-4 pl-0.5">
       <div class="w-11 h-11 rounded-2xl bg-white/10 border border-white/20 p-2 flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
         <img src="icon.png" alt="VidLock" class="w-full h-full object-contain filter grayscale contrast-125 brightness-150">
@@ -37,58 +66,34 @@
     <div class="w-full"></div>
   </aside>
 
-  <!-- Series Grid View -->
-  <div class="relative z-10 w-full flex flex-col pl-24 sm:pl-28 md:pl-32 pr-8 sm:pr-12 md:pr-16 pt-10 pb-28">
-    <div class="flex items-center justify-between pb-6 border-b border-white/10 mb-8">
+  <!-- Series Catalog Content -->
+  <main class="relative z-10 w-full flex flex-col pl-24 sm:pl-28 md:pl-32 pr-8 sm:pr-12 md:pr-16 pt-10 pb-28">
+    <!-- Top Header & Spotlight Summary -->
+    <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-white/15">
       <div>
-        <h1 class="font-display text-4xl font-bold text-white tracking-tight">TV Series</h1>
-        <p id="shows-subtitle" class="text-xs text-white/50 mt-1">Television shows across all seasons</p>
+        <h1 class="font-display text-4xl sm:text-5xl font-bold text-white tracking-tight drop-shadow">TV Series</h1>
+        <p id="catalog-subtitle" class="text-xs sm:text-sm text-white/70 mt-1.5 font-medium">Loading library...</p>
       </div>
-      <a href="index.html" class="focusable px-5 py-2.5 rounded-full glass-pill text-xs font-semibold text-white/80 flex items-center gap-2">
-        <i data-lucide="arrow-left" class="w-4 h-4"></i>
-        <span>Home</span>
-      </a>
+
+      <div class="flex flex-col items-start md:items-end gap-1">
+        <span id="spotlight-title" class="font-display text-lg sm:text-xl font-semibold text-white/95 drop-shadow truncate max-w-md"></span>
+        <span id="spotlight-meta" class="text-xs text-white/65 font-medium"></span>
+      </div>
     </div>
 
-    <div id="shows-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6"></div>
-  </div>
+    <!-- Apple Frosted Genre Filter Pills -->
+    <div id="genre-filters" class="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-5 px-2 -mx-2"></div>
+
+    <!-- Series Grid (16:9 widescreen cards with padding so focused card ring never clips) -->
+    <div id="catalog-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6 py-3 px-2 -mx-2"></div>
+  </main>
 
   <script src="api.js"></script>
   <script src="nav.js"></script>
+  <script src="catalog.js"></script>
   <script>
-    document.addEventListener('DOMContentLoaded', async () => {
-      lucide.createIcons();
-      const feed = await window.API.getHomeFeed();
-      const showMap = {};
-      (feed.media || []).filter(m => m.type === 'show').forEach(s => {
-        if (!showMap[s.title]) showMap[s.title] = s;
-      });
-      const shows = Object.values(showMap);
-      document.getElementById('shows-subtitle').innerText = `${shows.length} series available`;
-
-      const grid = document.getElementById('shows-grid');
-      shows.forEach(s => {
-        const card = document.createElement('a');
-        card.href = `detail.html?id=${s.id}`;
-        card.className = "media-card focusable relative rounded-2xl glass-panel border border-white/10 aspect-[16/9]";
-        card.innerHTML = `
-          <div class="w-full h-full rounded-2xl overflow-hidden relative">
-            <img src="${s.backdrop || s.poster ? window.API.resolveUrl(s.backdrop || s.poster) : ''}" alt="${s.title}" class="w-full h-full object-cover">
-            <div class="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-3.5">
-              <span class="text-xs font-bold text-white truncate drop-shadow">${s.title}</span>
-              <span class="text-[10px] text-white/70 font-mono drop-shadow">${s.season ? 'Season ' + s.season : 'TV Series'}</span>
-            </div>
-          </div>
-        `;
-        grid.appendChild(card);
-      });
-
-      window.nav.scan();
-      const firstCard = document.querySelector('.media-card');
-      if (firstCard) {
-        const idx = window.nav.elements.indexOf(firstCard);
-        if (idx !== -1) window.nav.focus(idx);
-      }
+    document.addEventListener('DOMContentLoaded', () => {
+      window.catalogApp = new CatalogView('show');
     });
   </script>
 </body>
