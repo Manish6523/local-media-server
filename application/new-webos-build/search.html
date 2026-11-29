@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>VidLock — Search</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <script src="vendor/tailwindcss.js"></script>
+  <script src="vendor/lucide.min.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .apple-scrim-left {
+      background: linear-gradient(90deg, rgba(11, 12, 16, 0.78) 0%, rgba(11, 12, 16, 0.42) 38%, rgba(11, 12, 16, 0.15) 75%);
+    }
+    .apple-scrim-bottom {
+      background: linear-gradient(0deg, rgba(11, 12, 16, 0.94) 0%, rgba(11, 12, 16, 0.55) 35%, transparent 68%);
+    }
+    .apple-glass {
+      background: rgba(255, 255, 255, 0.16);
+      backdrop-filter: blur(28px) saturate(180%);
+      -webkit-backdrop-filter: blur(28px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+    }
+    .apple-card {
+      background: rgba(255, 255, 255, 0.07);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+    #search-input {
+      background: transparent;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+    }
+    #search-input.focused {
+      transform: none !important;
+      box-shadow: none !important;
+    }
+    #search-shell:has(#search-input.focused),
+    #search-shell:focus-within {
+      border-color: rgba(255, 255, 255, 0.9);
+      background: rgba(255, 255, 255, 0.22);
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9), 0 16px 40px rgba(0, 0, 0, 0.35);
+    }
+  </style>
+</head>
+<body class="bg-[#0b0c10] text-white w-full min-h-screen relative select-none overflow-x-hidden">
+
+  <!-- Fullscreen Luminous Ambient Spotlight Backdrop -->
+  <div class="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#0b0c10]">
+    <img id="catalog-bg-img-a" src="" alt="" class="absolute inset-0 w-full h-full object-cover object-center opacity-0 brightness-105 scale-105 transition-all duration-700 ease-out">
+    <img id="catalog-bg-img-b" src="" alt="" class="absolute inset-0 w-full h-full object-cover object-center opacity-0 brightness-105 scale-105 transition-all duration-700 ease-out">
+    <div class="absolute inset-0 apple-scrim-left"></div>
+    <div class="absolute inset-0 apple-scrim-bottom"></div>
+  </div>
+
+  <!-- Left Sidebar -->
+  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/60 via-black/25 to-transparent backdrop-blur-md">
+    <div class="flex items-center gap-4 pl-0.5">
+      <div class="w-11 h-11 rounded-2xl bg-white/10 border border-white/20 p-2 flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
+        <img src="icon.png" alt="VidLock" class="w-full h-full object-contain">
+      </div>
+      <span class="font-display text-xl font-bold tracking-tight text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300 whitespace-nowrap sidebar-label">VidLock</span>
+    </div>
+
+    <nav class="flex flex-col gap-3 w-full">
+      <a href="index.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Home">
+        <i data-lucide="home" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Home</span>
+      </a>
+      <a href="search.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 active-tab w-full overflow-hidden" title="Search">
+        <i data-lucide="search" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Search</span>
+      </a>
+      <a href="movies.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Movies">
+        <i data-lucide="film" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Movies</span>
+      </a>
+      <a href="series.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Series">
+        <i data-lucide="tv" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Series</span>
+      </a>
+      <a href="favorites.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Favorites">
+        <i data-lucide="heart" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Favorites</span>
+      </a>
+      <a id="btn-settings" href="settings.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Settings">
+        <i data-lucide="sliders-horizontal" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Settings</span>
+      </a>
+    </nav>
+
+    <div class="flex flex-col gap-2.5 w-full">
+      <button id="btn-refresh" onclick="window.location.reload()" class="nav-pill focusable flex items-center gap-4 px-3.5 py-2.5 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden transition-all duration-300">
+        <i data-lucide="rotate-cw" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Refresh</span>
+      </button>
+      <a id="btn-server-pill" href="settings.html" class="focusable flex items-center gap-4 px-3.5 py-2.5 rounded-2xl text-[11px] font-mono-tag text-white/80 w-full overflow-hidden hover:text-white">
+        <div class="w-5 h-5 flex items-center justify-center shrink-0">
+          <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,1)]"></span>
+        </div>
+        <span id="label-server-ip" class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300 truncate">10.253.193.203:2886</span>
+      </a>
+    </div>
+  </aside>
+
+  <!-- Search Content -->
+  <main class="relative z-10 w-full flex flex-col pl-24 sm:pl-28 md:pl-32 pr-8 sm:pr-12 md:pr-16 pt-10 pb-28">
+    <!-- Top Header & Spotlight -->
+    <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-white/15">
+      <div>
+        <h1 class="font-display text-4xl sm:text-5xl font-bold text-white tracking-tight drop-shadow">Search</h1>
+        <p id="search-subtitle" class="text-xs sm:text-sm text-white/70 mt-1.5 font-medium">Find movies &amp; TV series in your library</p>
+      </div>
+      <div class="flex flex-col items-start md:items-end gap-1">
+        <span id="spotlight-title" class="font-display text-lg sm:text-xl font-semibold text-white/95 drop-shadow truncate max-w-md"></span>
+        <span id="spotlight-meta" class="text-xs text-white/65 font-medium"></span>
+      </div>
+    </div>
+
+    <!-- Floating Capsule Search Bar + Segmented Type Switcher -->
+    <div class="flex flex-col lg:flex-row lg:items-center gap-3.5 pt-6 pb-3">
+      <div id="search-shell" class="flex-1 flex items-center gap-3 px-4 py-2 rounded-full apple-glass transition-all duration-200">
+        <i data-lucide="search" class="w-5 h-5 text-white/75 shrink-0"></i>
+        <input
+          id="search-input"
+          type="text"
+          placeholder="Search titles, actors, genres..."
+          autocomplete="off"
+          class="focusable flex-1 py-2 text-sm sm:text-base font-medium text-white placeholder-white/50 outline-none"
+        />
+        <button id="search-clear" class="hidden focusable w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white/90 shrink-0" title="Clear">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <!-- Segmented Control Pill -->
+      <div id="type-filters" class="inline-flex items-center gap-1 p-1.5 rounded-full apple-glass shrink-0 self-start lg:self-auto">
+        <button data-type="all" class="type-pill focusable px-5 py-2 rounded-full text-xs font-bold bg-white text-black shadow">All</button>
+        <button data-type="movie" class="type-pill focusable px-5 py-2 rounded-full text-xs font-semibold text-white/80 hover:text-white">Movies</button>
+        <button data-type="show" class="type-pill focusable px-5 py-2 rounded-full text-xs font-semibold text-white/80 hover:text-white">Series</button>
+      </div>
+    </div>
+
+    <!-- Quick Discovery Genre Chips -->
+    <div id="quick-chips" class="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-1 -mx-1"></div>
+
+    <!-- Results Grid -->
+    <div id="search-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6 py-4 px-2 -mx-2"></div>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="nav.js"></script>
+  <script src="search.js"></script>
+</body>
+</html>

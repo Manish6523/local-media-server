@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <title>VidLock — Settings</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="vendor/tailwindcss.js"></script>
+  <script src="vendor/lucide.min.js"></script>
   <link rel="stylesheet" href="styles.css">
   <style>
     .apple-card {
@@ -44,6 +44,10 @@
         <i data-lucide="home" class="w-5 h-5 shrink-0"></i>
         <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Home</span>
       </a>
+      <a href="search.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
+        <i data-lucide="search" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Search</span>
+      </a>
       <a href="movies.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
         <i data-lucide="film" class="w-5 h-5 shrink-0"></i>
         <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Movies</span>
@@ -51,6 +55,10 @@
       <a href="series.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
         <i data-lucide="tv" class="w-5 h-5 shrink-0"></i>
         <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Series</span>
+      </a>
+      <a href="favorites.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden">
+        <i data-lucide="heart" class="w-5 h-5 shrink-0"></i>
+        <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Favorites</span>
       </a>
       <a id="btn-settings" href="settings.html" class="nav-pill focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 active-tab w-full overflow-hidden">
         <i data-lucide="sliders-horizontal" class="w-5 h-5 shrink-0"></i>
