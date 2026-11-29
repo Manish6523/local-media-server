@@ -66,6 +66,36 @@ const API = {
     return this.get(`/api/media-info?id=${id}`);
   },
 
+  async getConfig() {
+    return this.get(`/api/config?t=${Date.now()}`);
+  },
+
+  async getMediaByType(type) {
+    return this.get(`/api/media?type=${encodeURIComponent(type)}&includeOffline=true&t=${Date.now()}`);
+  },
+
+  async getOnlineDetails(imdbId, type) {
+    return this.get(`/api/online-details?imdb=${encodeURIComponent(imdbId)}&type=${encodeURIComponent(type)}`);
+  },
+
+  async getShowEpisodes(imdbId) {
+    return this.get(`/api/shows/${encodeURIComponent(imdbId)}/episodes`);
+  },
+
+  async getEpisodeThumbnail(id) {
+    return this.get(`/api/episode-thumbnail?id=${id}`);
+  },
+
+  async playOnPc(mediaId, player = 'default', startTime = null) {
+    const payload = { mediaId, player };
+    if (startTime !== null && startTime !== undefined) payload.startTime = startTime;
+    return this.post('/api/play-local', payload);
+  },
+
+  getStreamUrl(id) {
+    return this.resolveUrl(`/api/stream?id=${id}`);
+  },
+
   async getSubtitles(id) {
     return this.get(`/api/subtitles?id=${id}`);
   },

@@ -54,9 +54,13 @@ class SpatialNav {
       }
 
       // Auto-scroll target into view
-      if (target.closest('#hero-stage')) {
-        // When focusing hero buttons, scroll window completely to the top (0, 0)
+      if (target.closest('#hero-stage') || target.id === 'detail-btn-back') {
+        // When focusing hero buttons or top back button, scroll window completely to the top (0, 0)
         window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (target.closest('#episodes-container') || target.closest('#movie-related-container')) {
+        // Horizontally center the focused rail card and scroll page all the way to the bottom
+        target.scrollIntoView({ behavior: 'smooth', block: 'end', inline: 'center' });
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
       } else if (target.classList.contains('media-card')) {
         target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
       } else if (!target.closest('#sidebar-nav')) {

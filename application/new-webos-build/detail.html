@@ -9,18 +9,72 @@
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
   <link rel="stylesheet" href="styles.css">
+  <style>
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    .line-clamp-2 {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .line-clamp-3 {
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    /* Apple TV+ Luminous Scrims: keep artwork bright, only soften behind text */
+    .apple-scrim-left {
+      background: linear-gradient(
+        90deg,
+        rgba(11, 12, 16, 0.82) 0%,
+        rgba(11, 12, 16, 0.50) 38%,
+        rgba(11, 12, 16, 0.10) 70%,
+        transparent 100%
+      );
+    }
+    .apple-scrim-bottom {
+      background: linear-gradient(
+        0deg,
+        #0b0c10 0%,
+        rgba(11, 12, 16, 0.72) 28%,
+        rgba(11, 12, 16, 0.18) 55%,
+        transparent 80%
+      );
+    }
+    /* Apple Frosted Glass Pill */
+    .apple-glass {
+      background: rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(28px) saturate(160%);
+      -webkit-backdrop-filter: blur(28px) saturate(160%);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+    .apple-card {
+      background: rgba(255, 255, 255, 0.07);
+      backdrop-filter: blur(24px) saturate(140%);
+      -webkit-backdrop-filter: blur(24px) saturate(140%);
+    }
+  </style>
 </head>
-<body class="bg-[#0b0c10] text-white w-full min-h-screen relative select-none">
+<body class="bg-[#0b0c10] text-white w-full min-h-screen relative select-none overflow-x-hidden">
 
-  <!-- Fullscreen Ambient Backdrop -->
-  <div id="detail-backdrop-container" class="fixed inset-0 z-0 overflow-hidden pointer-events-none">
-    <img id="detail-bg-img" src="" alt="" class="hero-bg-image w-full h-full object-cover object-top opacity-85 scale-100">
-    <div class="absolute inset-0 hero-vignette-left"></div>
-    <div class="absolute inset-0 hero-vignette-bottom"></div>
+  <!-- Fullscreen Luminous Backdrop & Auto-Trailer -->
+  <div id="detail-backdrop-container" class="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#0b0c10]">
+    <img id="detail-bg-img" src="" alt="" class="hero-bg-image absolute inset-0 w-full h-full object-cover object-center opacity-100 scale-100 transition-opacity duration-700 ease-in-out">
+    <video id="detail-trailer-video" muted loop playsinline class="absolute inset-0 w-full h-full object-cover opacity-0 pointer-events-none transition-opacity duration-700 ease-in-out"></video>
+    <!-- Soft Apple TV+ directional scrims so the artwork remains bright & vivid -->
+    <div class="absolute inset-0 apple-scrim-left"></div>
+    <div class="absolute inset-0 apple-scrim-bottom"></div>
   </div>
 
   <!-- Left Sidebar (Collapsible) -->
-  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/90 via-black/60 to-transparent backdrop-blur-md">
+  <aside id="sidebar-nav" class="fixed top-0 bottom-0 left-0 z-40 flex flex-col justify-between py-8 px-4 transition-all duration-300 w-20 hover:w-64 group bg-gradient-to-r from-black/75 via-black/40 to-transparent backdrop-blur-md">
     <div class="flex items-center gap-4 pl-0.5">
       <div class="w-11 h-11 rounded-2xl bg-white/10 border border-white/20 p-2 flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
         <img src="icon.png" alt="VidLock" class="w-full h-full object-contain filter grayscale contrast-125 brightness-150">
@@ -44,7 +98,7 @@
     </nav>
 
     <div class="flex flex-col gap-2.5 w-full">
-      <a href="index.html" class="focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Back">
+      <a href="javascript:history.back()" class="focusable flex items-center gap-4 px-3.5 py-3 rounded-2xl text-xs font-semibold text-white/80 w-full overflow-hidden" title="Back">
         <i data-lucide="arrow-left" class="w-5 h-5 shrink-0"></i>
         <span class="sidebar-label whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-300">Back</span>
       </a>
@@ -52,61 +106,119 @@
   </aside>
 
   <!-- Main Content Area -->
-  <div class="relative z-10 w-full flex flex-col pl-24 sm:pl-28 md:pl-32 pr-8 sm:pr-12 md:pr-16 pt-10 pb-20 max-w-5xl">
-    <div class="flex items-center gap-4 mb-8">
-      <button onclick="history.back()" class="focusable px-5 py-2.5 rounded-full glass-pill text-xs font-semibold text-white/90 flex items-center gap-2 hover:text-white">
+  <main class="relative z-10 w-full flex flex-col pl-24 sm:pl-28 md:pl-32 pr-8 sm:pr-12 md:pr-16 pt-8 pb-20">
+    
+    <!-- Top Floating Bar -->
+    <div class="flex items-center gap-4 mb-4">
+      <button id="detail-btn-back" onclick="history.back()" class="focusable px-4 py-2 rounded-full apple-glass text-xs font-semibold text-white/95 hover:text-white flex items-center gap-2">
         <i data-lucide="arrow-left" class="w-4 h-4"></i>
         <span>Back</span>
       </button>
+      <span id="detail-breadcrumbs" class="text-xs text-white/65 font-medium tracking-wide drop-shadow">Media Overview</span>
     </div>
 
-    <!-- Details Metadata Stage -->
-    <div class="flex flex-col gap-5">
-      <div class="flex items-center gap-3">
-        <span id="detail-type-badge" class="px-3 py-1 rounded-full text-[10px] font-mono-tag font-bold uppercase tracking-wider bg-white/15 border border-white/30 text-white backdrop-blur-md">
-          4K ULTRA HD
-        </span>
-        <span id="detail-rating-badge" class="flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono-tag font-bold glass-pill text-amber-300">
-          <i data-lucide="star" class="w-3.5 h-3.5 fill-current"></i>
-          <span>9.0</span>
-        </span>
-        <span id="detail-year-badge" class="px-3 py-1 rounded-full text-[10px] font-mono-tag font-bold glass-pill text-white/90">
-          2024
-        </span>
-        <span class="w-1.5 h-1.5 rounded-full bg-white/30"></span>
-        <span id="detail-genres-badge" class="text-xs font-semibold text-white/80"></span>
-      </div>
+    <!-- Apple TV+ Bottom-Anchored Hero Stage (Artwork shines unobstructed on right) -->
+    <section class="min-h-[56vh] flex flex-col justify-end pb-8 max-w-3xl gap-4">
 
-      <h1 id="detail-title" class="font-display text-5xl sm:text-6xl md:text-7xl font-bold text-white tracking-tight leading-[1]">
+      <!-- Big Editorial Title -->
+      <h1 id="detail-title" class="font-display text-5xl sm:text-6xl md:text-7xl font-bold text-white tracking-tight leading-[1.02] drop-shadow-[0_4px_24px_rgba(0,0,0,0.45)]">
         Loading...
       </h1>
 
-      <p id="detail-overview" class="text-sm sm:text-base text-white/85 leading-relaxed max-w-3xl font-normal">
-        Connecting to VidLock Local Media Server...
+      <!-- Apple-style Clean Metadata Line + Inline SF Badges -->
+      <div class="flex flex-wrap items-center gap-x-2.5 gap-y-2 text-xs sm:text-sm font-medium text-white/85 drop-shadow">
+        <span id="detail-type-badge" class="font-semibold text-white">TV Series</span>
+        <span class="text-white/40">·</span>
+        <span id="detail-rating-badge" class="inline-flex items-center gap-1 text-amber-300 font-semibold">
+          <i data-lucide="star" class="w-3.5 h-3.5 fill-current"></i>
+          <span>8.8</span>
+        </span>
+        <span class="text-white/40">·</span>
+        <span id="detail-year-badge">2024</span>
+        <span id="detail-runtime-sep" class="text-white/40">·</span>
+        <span id="detail-runtime-badge">45m</span>
+        <span class="text-white/40">·</span>
+        <span id="detail-genres-badge" class="text-white/80">Drama · Mystery</span>
+
+        <!-- Real Codec Badges (populated via /api/media-info) -->
+        <div id="detail-codec-row" class="hidden inline-flex items-center gap-1.5 ml-1">
+          <span id="detail-video-codec" class="px-2 py-0.5 rounded-md bg-white/15 backdrop-blur-md border border-white/20 text-[10px] font-mono font-bold text-white/95 uppercase"></span>
+          <span id="detail-audio-codec" class="px-2 py-0.5 rounded-md bg-white/15 backdrop-blur-md border border-white/20 text-[10px] font-mono font-bold text-white/95 uppercase"></span>
+          <span id="detail-quality-tag" class="px-2 py-0.5 rounded-md bg-white/15 backdrop-blur-md border border-white/20 text-[10px] font-mono font-bold text-white/95 uppercase"></span>
+        </div>
+      </div>
+
+      <!-- Storyline Synopsis -->
+      <p id="detail-overview" class="text-sm sm:text-base text-white/90 leading-relaxed max-w-2xl font-normal line-clamp-3 drop-shadow-[0_2px_12px_rgba(0,0,0,0.5)]">
+        Loading media details from local media library...
       </p>
 
-      <!-- Action Buttons -->
-      <div class="flex items-center gap-4 pt-4">
-        <a id="detail-btn-play" href="#" class="hero-play-btn focusable px-8 py-4 rounded-full flex items-center gap-3 text-sm font-bold bg-white text-black shadow-2xl transition-all">
-          <i data-lucide="play" class="play-icon w-4 h-4 fill-black text-black ml-0.5"></i>
-          <span>Play Fullscreen</span>
+      <!-- Watch Progress (Only if partially watched) -->
+      <div id="detail-progress-container" class="hidden flex flex-col gap-1.5 max-w-sm pt-1">
+        <div class="flex justify-between text-[11px] font-medium text-white/80">
+          <span>Continue Watching</span>
+          <span id="detail-progress-text">45%</span>
+        </div>
+        <div class="w-full h-1.5 rounded-full bg-white/25 overflow-hidden backdrop-blur-md">
+          <div id="detail-progress-bar" class="h-full bg-white rounded-full transition-all duration-300" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <!-- Apple TV+ Frosted Action Row -->
+      <div class="flex flex-wrap items-center gap-3 pt-2">
+        <a id="detail-btn-play" href="#" class="hero-play-btn focusable px-7 py-3.5 rounded-2xl flex items-center gap-2.5 text-sm font-semibold bg-white text-black shadow-lg transition-all">
+          <i data-lucide="play" class="play-icon w-4 h-4 fill-black text-black"></i>
+          <span id="detail-play-text">Play Now</span>
         </a>
 
-        <button id="detail-btn-fav" class="focusable p-4 rounded-full glass-pill text-white/80 hover:text-white transition-all" title="Toggle Favorite">
-          <i data-lucide="heart" class="w-4 h-4"></i>
+        <button id="detail-btn-fav" class="focusable px-5 py-3.5 rounded-2xl apple-glass text-white hover:text-white flex items-center gap-2 text-xs font-semibold transition-all">
+          <i data-lucide="heart" id="detail-fav-icon" class="w-4 h-4"></i>
+          <span id="detail-fav-text">Favorite</span>
+        </button>
+
+        <button id="detail-btn-trailer" class="hidden focusable px-5 py-3.5 rounded-2xl apple-glass text-white hover:text-white flex items-center gap-2 text-xs font-semibold transition-all">
+          <i data-lucide="film" class="w-4 h-4"></i>
+          <span id="detail-trailer-text">Backdrop View</span>
         </button>
       </div>
+    </section>
 
-      <!-- TV Series Episode Browser -->
-      <div id="detail-episodes-section" class="hidden flex flex-col gap-4 pt-10 border-t border-white/10 mt-6">
-        <div class="flex items-center justify-between">
-          <h3 class="font-display text-2xl font-bold text-white">Episodes</h3>
-          <span id="detail-episodes-count" class="text-xs font-mono text-white/40"></span>
+    <!-- ============================================== -->
+    <!-- TV SERIES: Apple TV+ Horizontal Episode Shelf  -->
+    <!-- ============================================== -->
+    <section id="series-section" class="hidden flex flex-col gap-4 pt-6 border-t border-white/15">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="flex items-baseline gap-3">
+          <h2 class="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">Episodes</h2>
+          <span id="series-total-count" class="text-xs font-medium text-white/60"></span>
         </div>
-        <div id="detail-episodes-list" class="flex flex-col gap-2.5 max-w-3xl"></div>
+
+        <!-- Season Selector Pills -->
+        <div id="season-tabs-container" class="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-1">
+          <!-- Dynamically populated -->
+        </div>
       </div>
-    </div>
-  </div>
+
+      <!-- Horizontal Apple TV+ Episode Rail -->
+      <div id="episodes-container" class="flex gap-5 overflow-x-auto no-scrollbar py-6 px-6 -mx-6">
+        <!-- Dynamically rendered episode cards -->
+      </div>
+    </section>
+
+    <!-- ============================================== -->
+    <!-- MOVIES: Apple TV+ "More Like This" Shelf       -->
+    <!-- ============================================== -->
+    <section id="movie-related-section" class="hidden flex flex-col gap-4 pt-6 border-t border-white/15">
+      <div class="flex items-baseline justify-between">
+        <h2 class="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">More Like This</h2>
+        <span class="text-xs font-medium text-white/55">From your library</span>
+      </div>
+      <div id="movie-related-container" class="flex gap-5 overflow-x-auto no-scrollbar py-6 px-6 -mx-6">
+        <!-- Dynamically rendered similar movie cards -->
+      </div>
+    </section>
+
+  </main>
 
   <script src="api.js"></script>
   <script src="nav.js"></script>

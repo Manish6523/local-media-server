@@ -14,9 +14,16 @@ export async function PUT(request: NextRequest) {
 
     const { db } = getDb();
     
-    db.update(playbackProgress).set({
-      isFavorite: isFavorite ? 1 : 0
-    }).where(eq(playbackProgress.mediaAssetId, id)).run();
+    db.insert(playbackProgress)
+      .values({
+        mediaAssetId: id,
+        isFavorite: isFavorite ? 1 : 0,
+      })
+      .onConflictDoUpdate({
+        target: playbackProgress.mediaAssetId,
+        set: { isFavorite: isFavorite ? 1 : 0 },
+      })
+      .run();
 
     return NextResponse.json({ success: true });
   } catch (error) {
