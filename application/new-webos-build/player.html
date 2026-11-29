@@ -2,62 +2,195 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>VidLock — Video Player</title>
+  <title>VidLock — Player</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
   <link rel="stylesheet" href="styles.css">
+  <style>
+    .player-glass {
+      background: rgba(20, 22, 28, 0.58);
+      backdrop-filter: blur(28px) saturate(160%);
+      -webkit-backdrop-filter: blur(28px) saturate(160%);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+    .player-scrim-top {
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, transparent 100%);
+    }
+    .player-scrim-bottom {
+      background: linear-gradient(0deg, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.4) 55%, transparent 100%);
+    }
+    /* Sleek Seek Bar Focus: illuminate the inner bar instead of a loose outer box */
+    #player-scrubber-track.focused {
+      transform: none !important;
+      box-shadow: none !important;
+    }
+    #player-scrubber-track.focused #player-scrubber-inner {
+      height: 12px;
+      box-shadow: 0 0 0 2px #ffffff, 0 0 18px rgba(255, 255, 255, 0.65);
+    }
+    /* Crisp Apple TV+ Subtitle Styling */
+    .sub-edge-shadow {
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.9);
+    }
+    .sub-edge-stroke {
+      -webkit-text-stroke: 1.5px rgba(0, 0, 0, 0.95);
+      paint-order: stroke fill;
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
+    }
+    video::cue {
+      background: rgba(0, 0, 0, 0.72);
+      color: #ffffff;
+    }
+  </style>
 </head>
 <body class="bg-black text-white w-full h-screen overflow-hidden relative select-none">
 
-  <!-- Fullscreen HTML5 Video Stream -->
-  <video id="tv-video" class="w-full h-full object-contain" playsinline autoplay></video>
+  <!-- Fullscreen Video Element -->
+  <video id="tv-video" class="w-full h-full object-contain bg-black" playsinline autoplay></video>
 
-  <!-- Auto-hiding OSD Overlay -->
-  <div id="player-osd" class="absolute inset-0 flex flex-col justify-between p-12 bg-gradient-to-t from-black/90 via-transparent to-black/60 transition-opacity duration-300 pointer-events-none">
-    <!-- Top Bar -->
-    <div class="flex items-center justify-between w-full pointer-events-auto">
-      <div class="flex items-center gap-4">
-        <button id="player-btn-back" class="focusable p-3 rounded-full glass-pill text-white" title="Back">
+  <!-- Crisp Custom Subtitle Overlay (works reliably on webOS & browsers, shifts up when OSD is open) -->
+  <div id="player-subtitle-overlay" class="hidden absolute bottom-10 left-1/2 -translate-x-1/2 z-30 max-w-4xl px-6 text-center pointer-events-none transition-all duration-300">
+    <span id="player-subtitle-text" class="inline-block px-4 py-1.5 rounded-xl bg-black/75 backdrop-blur-md text-white text-xl sm:text-2xl font-semibold leading-snug shadow-lg"></span>
+  </div>
+
+  <!-- Center Buffering Spinner -->
+  <div id="player-buffering" class="hidden absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+    <div class="w-14 h-14 rounded-full player-glass flex items-center justify-center">
+      <div class="w-7 h-7 border-2 border-white/25 border-t-white rounded-full animate-spin"></div>
+    </div>
+  </div>
+
+  <!-- Center Action Toast (Seek / Resume / Track Change) -->
+  <div id="player-toast" class="opacity-0 pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-5 py-2.5 rounded-full player-glass text-xs font-semibold text-white tracking-wide transition-opacity duration-300">
+    Resumed
+  </div>
+
+  <!-- Up Next Credits Countdown Card (Series) -->
+  <div id="player-upnext-card" class="hidden absolute bottom-32 right-8 sm:right-12 z-30 w-80 rounded-2xl player-glass p-4 flex flex-col gap-3 shadow-2xl">
+    <div class="flex items-center justify-between">
+      <span id="player-upnext-countdown" class="text-[11px] font-mono font-bold uppercase tracking-wider text-white/70">Up Next in 15s</span>
+      <button id="player-upnext-cancel" class="focusable px-2.5 py-1 rounded-full bg-white/10 text-[11px] font-semibold text-white/80 hover:text-white">
+        Cancel
+      </button>
+    </div>
+    <div class="min-w-0">
+      <div id="player-upnext-title" class="text-sm font-bold text-white truncate">Next Episode</div>
+      <div id="player-upnext-meta" class="text-xs text-white/60 truncate mt-0.5">Season 1 · Episode 2</div>
+    </div>
+    <a id="player-upnext-play" href="#" class="focusable w-full py-2.5 rounded-xl bg-white text-black text-xs font-bold flex items-center justify-center gap-2 shadow-lg">
+      <i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i>
+      <span>Play Now</span>
+    </a>
+  </div>
+
+  <!-- Auto-Hiding Cinema OSD -->
+  <div id="player-osd" class="absolute inset-0 z-20 flex flex-col justify-between transition-opacity duration-300 pointer-events-none">
+    
+    <!-- Top Scrim & Controls -->
+    <div class="player-scrim-top px-8 sm:px-12 pt-8 pb-16 flex items-center justify-between gap-4 pointer-events-auto">
+      <div class="flex items-center gap-4 min-w-0">
+        <button id="player-btn-back" class="focusable w-11 h-11 rounded-full player-glass flex items-center justify-center text-white shrink-0">
           <i data-lucide="arrow-left" class="w-5 h-5"></i>
         </button>
-        <div>
-          <h3 id="player-title" class="font-display text-2xl font-bold text-white">Now Playing</h3>
-          <span class="text-[11px] font-mono-tag text-emerald-400 font-semibold">DIRECT STREAM (0% CPU)</span>
+        <div class="min-w-0">
+          <h1 id="player-title" class="font-display text-2xl sm:text-3xl font-bold text-white truncate drop-shadow">Now Playing</h1>
+          <div class="flex items-center gap-2 text-xs text-white/70 mt-0.5">
+            <span id="player-subtitle" class="font-medium truncate">Local Stream</span>
+            <span class="text-white/35">·</span>
+            <span id="player-tier-badge" class="px-2 py-0.5 rounded bg-white/15 text-[10px] font-mono font-bold text-emerald-300 uppercase">DIRECT</span>
+          </div>
         </div>
       </div>
 
-      <div class="flex items-center gap-3">
-        <button id="player-btn-audio" class="focusable px-4 py-2 rounded-full glass-pill text-xs font-mono text-white/90 flex items-center gap-2">
+      <!-- Right Utility Pills -->
+      <div class="relative flex items-center gap-2.5 shrink-0">
+        <button id="player-btn-audio" class="focusable px-4 py-2.5 rounded-full player-glass text-xs font-semibold text-white flex items-center gap-2">
           <i data-lucide="volume-2" class="w-4 h-4"></i>
-          <span id="player-audio-label">Audio Track</span>
+          <span id="player-audio-label">Audio</span>
+          <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-white/70"></i>
         </button>
-        <button id="player-btn-subs" class="focusable px-4 py-2 rounded-full glass-pill text-xs font-mono text-white/90 flex items-center gap-2">
+
+        <button id="player-btn-subs" class="focusable px-4 py-2.5 rounded-full player-glass text-xs font-semibold text-white flex items-center gap-2">
           <i data-lucide="subtitles" class="w-4 h-4"></i>
           <span id="player-subs-label">Subtitles: Off</span>
+          <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-white/70"></i>
         </button>
+
+        <button id="player-btn-speed" class="focusable px-4 py-2.5 rounded-full player-glass text-xs font-mono font-bold text-white flex items-center gap-1.5">
+          <span id="player-speed-label">1x</span>
+          <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-white/70"></i>
+        </button>
+
+        <button id="player-btn-video" class="focusable p-2.5 rounded-full player-glass text-white flex items-center justify-center" title="Video & Picture Settings">
+          <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+        </button>
+
+        <button id="player-btn-episodes" class="hidden focusable px-4 py-2.5 rounded-full player-glass text-xs font-semibold text-white flex items-center gap-2">
+          <i data-lucide="layers" class="w-4 h-4"></i>
+          <span>Episodes</span>
+        </button>
+
+        <a id="player-btn-next-ep" href="#" class="hidden focusable px-4 py-2.5 rounded-full bg-white text-black text-xs font-bold flex items-center gap-1.5 shadow-lg">
+          <span id="player-next-ep-label">Next Episode</span>
+          <i data-lucide="skip-forward" class="w-4 h-4 fill-current"></i>
+        </a>
+
+        <!-- Floating Selector Menu (Audio / Subtitles / Speed) -->
+        <div id="player-track-menu" class="hidden absolute top-full right-0 mt-3 w-72 rounded-2xl player-glass p-2.5 flex flex-col gap-1.5 shadow-2xl z-40">
+          <div class="flex items-center justify-between px-2.5 py-1 border-b border-white/10 mb-1">
+            <span id="player-menu-title" class="text-[11px] font-mono uppercase tracking-wider text-white/60">Select</span>
+            <button id="player-menu-close" class="focusable p-1 rounded-full hover:bg-white/15 text-white/70 hover:text-white">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+          <div id="player-menu-list" class="flex flex-col gap-1.5 max-h-[60vh] overflow-y-auto overflow-x-hidden px-3 py-3 -mx-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"></div>
+        </div>
       </div>
     </div>
 
-    <!-- Bottom Scrubber & Play Controls -->
-    <div class="flex flex-col gap-6 w-full pointer-events-auto">
-      <div class="flex items-center gap-4 w-full">
-        <span id="player-cur-time" class="text-xs font-mono text-white/80 w-16">0:00</span>
-        <div id="player-scrubber-track" class="scrubber-track flex-1 focusable py-2">
-          <div id="player-progress-bar" class="scrubber-fill"></div>
-        </div>
-        <span id="player-dur-time" class="text-xs font-mono text-white/50 w-16 text-right">0:00</span>
+    <!-- Bottom Scrim & Transport Dock -->
+    <div class="player-scrim-bottom px-8 sm:px-12 pb-10 pt-20 flex flex-col gap-5 pointer-events-auto">
+      
+      <!-- Skip Intro / Anime OP Floating Pill (shown in first 3 mins of series episodes) -->
+      <div class="flex justify-end">
+        <button id="player-btn-skip-intro" class="hidden focusable px-5 py-2.5 rounded-full player-glass text-xs font-bold text-white flex items-center gap-2 shadow-xl">
+          <span>Skip Intro</span>
+          <span class="text-white/65 font-mono">+85s</span>
+          <i data-lucide="fast-forward" class="w-3.5 h-3.5"></i>
+        </button>
       </div>
 
+      <!-- Scrubber Row -->
+      <div class="flex items-center gap-4 w-full">
+        <span id="player-cur-time" class="text-xs font-mono font-semibold text-white/90 w-14">0:00</span>
+
+        <div id="player-scrubber-track" class="focusable relative flex-1 py-3 cursor-pointer flex items-center">
+          <div id="player-scrubber-inner" class="relative w-full h-2 rounded-full bg-white/25 overflow-hidden transition-all duration-200">
+            <div id="player-buffer-bar" class="absolute inset-y-0 left-0 bg-white/25 rounded-full transition-all duration-300" style="width: 0%"></div>
+            <div id="player-progress-bar" class="relative h-full bg-white rounded-full shadow-[0_0_12px_rgba(255,255,255,0.8)]" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <span id="player-dur-time" class="text-xs font-mono font-semibold text-white/65 w-14 text-right">0:00</span>
+      </div>
+
+      <!-- Center Transport Controls -->
       <div class="flex items-center justify-center gap-5">
-        <button id="player-btn-rewind" class="focusable p-3.5 rounded-full glass-pill text-white/80 hover:text-white" title="Rewind 10s">
-          <i data-lucide="rotate-ccw" class="w-5 h-5"></i>
+        <button id="player-btn-rewind" class="focusable px-4 py-3 rounded-full player-glass text-white flex items-center gap-1.5 text-xs font-mono font-bold">
+          <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
+          <span>10s</span>
         </button>
-        <button id="player-btn-playpause" class="focusable w-14 h-14 rounded-full bg-white text-black flex items-center justify-center shadow-2xl" title="Play/Pause">
+
+        <button id="player-btn-playpause" class="focusable w-14 h-14 rounded-full bg-white text-black flex items-center justify-center shadow-2xl">
           <i id="player-playpause-icon" data-lucide="pause" class="w-6 h-6 fill-black text-black"></i>
         </button>
-        <button id="player-btn-forward" class="focusable p-3.5 rounded-full glass-pill text-white/80 hover:text-white" title="Forward 10s">
-          <i data-lucide="rotate-cw" class="w-5 h-5"></i>
+
+        <button id="player-btn-forward" class="focusable px-4 py-3 rounded-full player-glass text-white flex items-center gap-1.5 text-xs font-mono font-bold">
+          <span>10s</span>
+          <i data-lucide="rotate-cw" class="w-4 h-4"></i>
         </button>
       </div>
     </div>

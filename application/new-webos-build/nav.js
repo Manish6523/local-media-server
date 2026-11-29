@@ -9,8 +9,12 @@ class SpatialNav {
   }
 
   scan() {
+    // If a floating menu (e.g. player track/subtitle menu) is open, trap focus inside it
+    const openMenu = document.getElementById('player-track-menu');
+    const scopeRoot = (openMenu && !openMenu.classList.contains('hidden')) ? openMenu : document;
+
     // Only scan visible focusables
-    this.elements = Array.from(document.querySelectorAll('.focusable:not([disabled])'))
+    this.elements = Array.from(scopeRoot.querySelectorAll('.focusable:not([disabled])'))
       .filter(el => {
         const style = window.getComputedStyle(el);
         const rect = el.getBoundingClientRect();
@@ -39,7 +43,7 @@ class SpatialNav {
     if (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement !== this.elements[index]) {
       document.activeElement.blur();
     }
-    this.elements.forEach(el => el.classList.remove('focused'));
+    document.querySelectorAll('.focusable.focused').forEach(el => el.classList.remove('focused'));
     const target = this.elements[index];
     if (target) {
       target.classList.add('focused');
@@ -124,22 +128,25 @@ class SpatialNav {
         if (dy < minRowDy) minRowDy = dy;
       });
 
-      // 3. Filter candidates belonging to that next immediate row (within a row tolerance band of 60px)
+      // 3. Filter candidates belonging to that next immediate row (tight band so stacked menu items don't merge)
+      const rowTolerance = current.closest('#player-track-menu, #fb-list') ? 16 : 36;
       const rowCandidates = candidates.filter(el => {
         const r = el.getBoundingClientRect();
         const dy = Math.abs((r.top + r.height / 2) - curCenter.y);
-        return Math.abs(dy - minRowDy) < 60;
+        return Math.abs(dy - minRowDy) < rowTolerance;
       });
 
-      // 4. In that next row, pick the element closest horizontally (or nearest X overlap)
+      // 4. In that next row, pick the element closest horizontally (with dy tiebreaker)
       let bestEl = null;
-      let bestDx = Infinity;
+      let bestScore = Infinity;
       rowCandidates.forEach(el => {
         const r = el.getBoundingClientRect();
         const elCenterX = r.left + r.width / 2;
         const dx = Math.abs(elCenterX - curCenter.x);
-        if (dx < bestDx) {
-          bestDx = dx;
+        const dy = Math.abs((r.top + r.height / 2) - curCenter.y);
+        const score = dx + dy * 0.25;
+        if (score < bestScore) {
+          bestScore = score;
           bestEl = el;
         }
       });
@@ -283,7 +290,7 @@ class SpatialNav {
         e.preventDefault();
         const cur = this.getCurrent();
         if (cur) cur.click();
-      } else if (key === 'Escape' || key === 'Backspace' || key === 'XF86Back' || keyCode === 461) {
+      } else if (key === 'Escape' || key === 'XF86Back' || keyCode === 461 || (key === 'Backspace' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA')) {
         e.preventDefault();
         if (window.onTVBack) window.onTVBack();
       }

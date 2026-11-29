@@ -50,10 +50,19 @@ class HomeView {
       this.favorites = feed.favorites || [];
 
       const featured = this.mediaItems.filter(m => m.backdrop && m.overview && m.available);
-      const heroPool = featured.length > 0 ? featured : this.mediaItems;
+      const rawPool = featured.length > 0 ? featured : this.mediaItems;
+      // Deduplicate by title so multi-episode shows don't skew random selection
+      const heroPool = Object.values(
+        rawPool.reduce((acc, item) => {
+          const key = (item.title || '').trim().toLowerCase();
+          if (key && !acc[key]) acc[key] = item;
+          return acc;
+        }, {})
+      );
 
       if (heroPool.length > 0) {
-        this.renderHero(heroPool[0]);
+        const randomIdx = Math.floor(Math.random() * heroPool.length);
+        this.renderHero(heroPool[randomIdx]);
       }
 
       this.renderRails();
@@ -256,10 +265,18 @@ class HomeView {
     if (this.rotationTimer) clearInterval(this.rotationTimer);
     if (localStorage.getItem('vidlock_auto_rotate') === 'false') return;
     this.rotationTimer = setInterval(() => {
-      const heroPool = this.mediaItems.filter(m => m.backdrop && m.overview && m.available);
-      if (heroPool.length > 1) {
-        const nextIdx = Math.floor(Math.random() * heroPool.length);
-        this.renderHero(heroPool[nextIdx]);
+      const rawPool = this.mediaItems.filter(m => m.backdrop && m.overview && m.available);
+      const uniquePool = Object.values(
+        rawPool.reduce((acc, item) => {
+          const key = (item.title || '').trim().toLowerCase();
+          if (key && !acc[key]) acc[key] = item;
+          return acc;
+        }, {})
+      ).filter(m => !this.currentHero || m.title !== this.currentHero.title);
+
+      if (uniquePool.length > 0) {
+        const nextIdx = Math.floor(Math.random() * uniquePool.length);
+        this.renderHero(uniquePool[nextIdx]);
       }
     }, 14000);
   }

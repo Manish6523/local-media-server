@@ -114,18 +114,80 @@ class SettingsView {
     }
   }
 
+  getSavedServers() {
+    const defaults = ['http://10.253.193.203:2886', 'http://localhost:2886'];
+    try {
+      const raw = JSON.parse(localStorage.getItem('vidlock_saved_servers') || '[]');
+      const merged = [...defaults];
+      if (Array.isArray(raw)) {
+        raw.forEach(u => {
+          const clean = String(u || '').trim().replace(/\/+$/, '');
+          if (clean && !merged.includes(clean)) merged.push(clean);
+        });
+      }
+      if (window.API?.serverUrl && !merged.includes(window.API.serverUrl)) {
+        merged.push(window.API.serverUrl);
+      }
+      return merged;
+    } catch {
+      return defaults;
+    }
+  }
+
+  saveServerPreset(url) {
+    const clean = url.trim().replace(/\/+$/, '');
+    if (!clean) return;
+    const list = this.getSavedServers();
+    if (!list.includes(clean)) {
+      list.push(clean);
+    }
+    localStorage.setItem('vidlock_saved_servers', JSON.stringify(list));
+    this.renderServerPresets();
+  }
+
+  renderServerPresets() {
+    const container = document.getElementById('presets-container');
+    const inputIp = document.getElementById('input-server-ip');
+    const statusMsg = document.getElementById('server-status-msg');
+    if (!container) return;
+
+    const servers = this.getSavedServers();
+    container.innerHTML = '<span class="text-xs text-white/50 mr-1">Presets:</span>';
+
+    servers.forEach(url => {
+      const btn = document.createElement('button');
+      const isCurrent = url === window.API.serverUrl;
+      btn.className = `btn-preset focusable px-3.5 py-2 rounded-full text-xs font-mono transition-all ${
+        isCurrent
+          ? 'bg-white/25 border border-white/50 text-white font-semibold'
+          : 'apple-glass text-white/85 hover:text-white'
+      }`;
+      const shortLabel = url === 'http://10.253.193.203:2886'
+        ? 'Wi-Fi (10.253.193.203)'
+        : url.replace(/^https?:\/\//, '');
+      btn.innerText = shortLabel;
+      btn.onclick = () => {
+        if (inputIp) inputIp.value = url;
+        if (statusMsg) statusMsg.innerText = 'Preset selected — click Test or Save';
+      };
+      container.appendChild(btn);
+    });
+
+    if (window.nav) window.nav.scan();
+  }
+
   bindServerControls() {
     const inputIp = document.getElementById('input-server-ip');
+    const btnAuto = document.getElementById('btn-auto-detect');
     const btnTest = document.getElementById('btn-test-connection');
     const btnSave = document.getElementById('btn-save-server');
     const statusMsg = document.getElementById('server-status-msg');
 
-    document.querySelectorAll('.btn-preset').forEach(btn => {
-      btn.onclick = () => {
-        inputIp.value = btn.getAttribute('data-ip');
-        statusMsg.innerText = 'Preset selected — click Test or Save';
-      };
-    });
+    this.renderServerPresets();
+
+    if (btnAuto) {
+      btnAuto.onclick = () => this.autoDetectServer();
+    }
 
     if (btnTest) {
       btnTest.onclick = async () => {
@@ -147,11 +209,120 @@ class SettingsView {
         const newUrl = inputIp.value.trim().replace(/\/+$/, '');
         if (!newUrl) return;
         window.API.setServerUrl(newUrl);
+        this.saveServerPreset(newUrl);
         this.updateSidebarIp();
         statusMsg.innerText = 'Saved! Reloading server info...';
         await this.loadServerData();
         statusMsg.innerText = '✓ Connected and saved';
       };
+    }
+  }
+
+  async getLocalSubnetPrefix() {
+    // 1. Try WebRTC local ICE candidate (works on many webOS/Chromium builds)
+    try {
+      const rtcIp = await new Promise((resolve) => {
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        pc.createDataChannel('');
+        const timer = setTimeout(() => { pc.close(); resolve(null); }, 700);
+        pc.onicecandidate = (e) => {
+          if (!e || !e.candidate || !e.candidate.candidate) return;
+          const m = e.candidate.candidate.match(/(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}/);
+          if (m && !m[0].startsWith('127.')) {
+            clearTimeout(timer);
+            pc.close();
+            resolve(m[1]);
+          }
+        };
+        pc.createOffer().then(o => pc.setLocalDescription(o)).catch(() => resolve(null));
+      });
+      if (rtcIp) return rtcIp;
+    } catch { /* ignore */ }
+
+    // 2. Fallback to current page hostname or current saved server IPv4
+    const candidates = [window.location.hostname, window.API.serverUrl];
+    for (const c of candidates) {
+      const m = String(c || '').match(/(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}/);
+      if (m && !m[0].startsWith('127.')) return m[1];
+    }
+    return null;
+  }
+
+  async probeServer(baseUrl, timeoutMs = 450) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${baseUrl}/api/system-info`, { cache: 'no-store', signal: ctrl.signal });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data && data.version ? baseUrl : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async autoDetectServer() {
+    if (this.isDetecting) return;
+    this.isDetecting = true;
+
+    const inputIp = document.getElementById('input-server-ip');
+    const statusMsg = document.getElementById('server-status-msg');
+    const btnText = document.getElementById('auto-detect-text');
+    if (btnText) btnText.innerText = 'Scanning Wi-Fi...';
+    if (statusMsg) statusMsg.innerText = 'Searching local network on port 2886...';
+
+    try {
+      // 1. Check fast known hosts first
+      const fastHosts = [
+        window.location.port === '2886' ? window.location.origin : null,
+        ...this.getSavedServers(),
+        'http://localhost:2886'
+      ].filter(Boolean);
+
+      for (const h of [...new Set(fastHosts)]) {
+        const found = await this.probeServer(h, 600);
+        if (found) {
+          if (inputIp) inputIp.value = found;
+          window.API.setServerUrl(found);
+          this.saveServerPreset(found);
+          this.updateSidebarIp();
+          await this.loadServerData();
+          if (statusMsg) statusMsg.innerText = `✓ Auto-detected ${found}`;
+          return;
+        }
+      }
+
+      // 2. Scan active Wi-Fi subnet (or common home subnets)
+      const detectedPrefix = await this.getLocalSubnetPrefix();
+      const prefixes = detectedPrefix
+        ? [detectedPrefix]
+        : ['192.168.1', '192.168.0', '192.168.29', '10.0.0'];
+
+      for (const prefix of prefixes) {
+        if (statusMsg) statusMsg.innerText = `Scanning ${prefix}.x:2886...`;
+        const ips = Array.from({ length: 254 }, (_, i) => `http://${prefix}.${i + 1}:2886`);
+        for (let i = 0; i < ips.length; i += 32) {
+          const batch = ips.slice(i, i + 32);
+          const results = await Promise.all(batch.map(u => this.probeServer(u, 450)));
+          const hit = results.find(Boolean);
+          if (hit) {
+            if (inputIp) inputIp.value = hit;
+            window.API.setServerUrl(hit);
+            this.saveServerPreset(hit);
+            this.updateSidebarIp();
+            await this.loadServerData();
+            if (statusMsg) statusMsg.innerText = `✓ Found server at ${hit}`;
+            return;
+          }
+        }
+      }
+
+      if (statusMsg) statusMsg.innerText = '✗ No VidLock server found on Wi-Fi';
+    } finally {
+      this.isDetecting = false;
+      if (btnText) btnText.innerText = 'Auto-Detect';
     }
   }
 
@@ -391,6 +562,7 @@ class SettingsView {
     if (!btnReset) return;
     btnReset.onclick = () => {
       localStorage.removeItem('vidlock_server_ip');
+      localStorage.removeItem('vidlock_saved_servers');
       localStorage.removeItem('vidlock_auto_rotate');
       window.location.reload();
     };
