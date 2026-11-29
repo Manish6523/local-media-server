@@ -126,9 +126,21 @@ class PlayerView {
           const upPlay = document.getElementById('player-upnext-play');
           const upTitle = document.getElementById('player-upnext-title');
           const upMeta = document.getElementById('player-upnext-meta');
+          const upThumb = document.getElementById('player-upnext-thumb');
           if (upPlay) upPlay.href = nextUrl;
           if (upTitle) upTitle.innerText = this.nextEpisode.title;
           if (upMeta) upMeta.innerText = `Season ${this.nextEpisode.season || 1} · Episode ${this.nextEpisode.episode_start || 1}`;
+          if (upThumb) {
+            const fallbackThumb = this.nextEpisode.backdrop
+              ? window.API.resolveUrl(this.nextEpisode.backdrop)
+              : (this.mediaItem.backdrop ? window.API.resolveUrl(this.mediaItem.backdrop) : '');
+            if (fallbackThumb) upThumb.src = fallbackThumb;
+            window.API.getEpisodeThumbnail(this.nextEpisode.id)
+              .then(data => {
+                if (data && data.thumbnail) upThumb.src = window.API.resolveUrl(data.thumbnail);
+              })
+              .catch(() => {});
+          }
           window.nav.scan();
         }
       } else {
@@ -221,7 +233,6 @@ class PlayerView {
     const btnSpeed = document.getElementById('player-btn-speed');
     const btnVideo = document.getElementById('player-btn-video');
     const btnEpisodes = document.getElementById('player-btn-episodes');
-    const btnSkipIntro = document.getElementById('player-btn-skip-intro');
     const btnUpNextCancel = document.getElementById('player-upnext-cancel');
     const scrubberTrack = document.getElementById('player-scrubber-track');
 
@@ -348,13 +359,6 @@ class PlayerView {
       };
     }
 
-    if (btnSkipIntro) {
-      btnSkipIntro.onclick = () => {
-        this.seekBy(85);
-        btnSkipIntro.classList.add('hidden');
-      };
-    }
-
     video.ontimeupdate = () => {
       if (!this.hlsInstance && video.duration && isFinite(video.duration)) {
         this.totalDurationSec = video.duration;
@@ -372,15 +376,6 @@ class PlayerView {
       if (video.buffered.length > 0) {
         const bufEnd = this.hlsOffsetSec + video.buffered.end(video.buffered.length - 1);
         document.getElementById('player-buffer-bar').style.width = `${Math.min(100, (bufEnd / dur) * 100)}%`;
-      }
-
-      // Show Skip Intro pill in first 3 minutes of a TV series episode
-      if (btnSkipIntro && this.mediaItem?.type === 'show') {
-        if (cur >= 2 && cur <= 180) {
-          btnSkipIntro.classList.remove('hidden');
-        } else {
-          btnSkipIntro.classList.add('hidden');
-        }
       }
 
       // Show Up Next Countdown Card during last 20 seconds of a TV series episode

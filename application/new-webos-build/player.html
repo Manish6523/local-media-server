@@ -69,21 +69,25 @@
   </div>
 
   <!-- Up Next Credits Countdown Card (Series) -->
-  <div id="player-upnext-card" class="hidden absolute bottom-32 right-8 sm:right-12 z-30 w-80 rounded-2xl player-glass p-4 flex flex-col gap-3 shadow-2xl">
-    <div class="flex items-center justify-between">
-      <span id="player-upnext-countdown" class="text-[11px] font-mono font-bold uppercase tracking-wider text-white/70">Up Next in 15s</span>
-      <button id="player-upnext-cancel" class="focusable px-2.5 py-1 rounded-full bg-white/10 text-[11px] font-semibold text-white/80 hover:text-white">
+  <div id="player-upnext-card" class="hidden absolute bottom-32 right-8 sm:right-12 z-30 w-80 rounded-2xl player-glass overflow-hidden flex flex-col shadow-2xl">
+    <div class="relative w-full aspect-video bg-black/50 overflow-hidden">
+      <img id="player-upnext-thumb" src="" alt="" class="w-full h-full object-cover">
+      <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30"></div>
+      <span id="player-upnext-countdown" class="absolute top-2.5 left-3 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-[10px] font-mono font-bold uppercase tracking-wider text-white/95">Up Next in 15s</span>
+      <button id="player-upnext-cancel" class="focusable absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-[11px] font-semibold text-white/85 hover:text-white">
         Cancel
       </button>
     </div>
-    <div class="min-w-0">
-      <div id="player-upnext-title" class="text-sm font-bold text-white truncate">Next Episode</div>
-      <div id="player-upnext-meta" class="text-xs text-white/60 truncate mt-0.5">Season 1 · Episode 2</div>
+    <div class="p-4 flex flex-col gap-3">
+      <div class="min-w-0">
+        <div id="player-upnext-title" class="text-sm font-bold text-white truncate">Next Episode</div>
+        <div id="player-upnext-meta" class="text-xs text-white/60 truncate mt-0.5">Season 1 · Episode 2</div>
+      </div>
+      <a id="player-upnext-play" href="#" class="focusable w-full py-2.5 rounded-xl bg-white text-black text-xs font-bold flex items-center justify-center gap-2 shadow-lg">
+        <i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i>
+        <span>Play Now</span>
+      </a>
     </div>
-    <a id="player-upnext-play" href="#" class="focusable w-full py-2.5 rounded-xl bg-white text-black text-xs font-bold flex items-center justify-center gap-2 shadow-lg">
-      <i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i>
-      <span>Play Now</span>
-    </a>
   </div>
 
   <!-- Auto-Hiding Cinema OSD -->
@@ -154,15 +158,6 @@
     <!-- Bottom Scrim & Transport Dock -->
     <div class="player-scrim-bottom px-8 sm:px-12 pb-10 pt-20 flex flex-col gap-5 pointer-events-auto">
       
-      <!-- Skip Intro / Anime OP Floating Pill (shown in first 3 mins of series episodes) -->
-      <div class="flex justify-end">
-        <button id="player-btn-skip-intro" class="hidden focusable px-5 py-2.5 rounded-full player-glass text-xs font-bold text-white flex items-center gap-2 shadow-xl">
-          <span>Skip Intro</span>
-          <span class="text-white/65 font-mono">+85s</span>
-          <i data-lucide="fast-forward" class="w-3.5 h-3.5"></i>
-        </button>
-      </div>
-
       <!-- Scrubber Row -->
       <div class="flex items-center gap-4 w-full">
         <span id="player-cur-time" class="text-xs font-mono font-semibold text-white/90 w-14">0:00</span>
