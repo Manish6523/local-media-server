@@ -79,7 +79,7 @@ export interface PublicMember {
   socketId: string | null;
 }
 
-/** Clock sanity: a gap between suspicious() calls over this is a stall or sleep. */
+/** A mono gap between timer ticks over this: the session re-pings (without reset). Not used by suspicious(). */
 export const CLOCK_MONO_GAP = 2000;
 /** Wall time advancing this much more than mono means mono stopped (sleep). */
 export const CLOCK_WALL_EXTRA = 1000;

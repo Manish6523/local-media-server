@@ -114,7 +114,7 @@ export class TimelineQueue { accept(t: Timeline): boolean; active(now: number): 
 
 **Interfaces — Produces:** `class ServerClock { add(sent: number, server: number, received: number): void; now(mono: number): number | null; rtt(): number | null; reset(): void; suspicious(mono: number, wall: number): boolean; contradicts(mono: number, serverTime: number): boolean }`. `mono` is `performance.now()`, `wall` is `Date.now()`.
 
-- [ ] **Step 1: Tests**: no samples is `null`; 100 ms symmetric trip with the server 5000 ms ahead is within 1 ms; a 900 ms asymmetric sample does not move a 20 ms one; the 17th evicts the first; `reset` is `null`; `suspicious` when `mono` jumps over 2000 ms between calls, **and when `wall` advances over 1000 ms more than `mono`** (sleep with `performance.now()` stopped), but not for a 1 h wall jump seen twice in a row (reported once); `contradicts` only when `serverTime` is **ahead** of `now()` by over 300 ms (delay cannot cause that): broadcasts arriving 2 s late never contradict, one 2 s ahead does
+- [ ] **Step 1: Tests**: no samples is `null`; 100 ms symmetric trip with the server 5000 ms ahead is within 1 ms; a 900 ms asymmetric sample does not move a 20 ms one; the 17th evicts the first; `reset` is `null`; `suspicious` **only when `wall` advances over 1000 ms more than `mono`** (sleep with `performance.now()` stopped), reported once; a long `mono` gap with a matching `wall` gap is a throttled timer and is not suspicious; `contradicts` only when `serverTime` is **ahead** of `now()` by over 300 ms plus half the best sample's round trip (delay cannot cause that): broadcasts arriving 2 s late never contradict, one 2 s ahead does
 - [ ] **Step 2: Run** — FAIL
 - [ ] **Step 3: Implement**
 - [ ] **Step 4: Run** — PASS
@@ -271,7 +271,7 @@ Key `vidlock_party` in `sessionStorage`. `mustPause`: ended; no seat; or disconn
 - [ ] **Step 1: Tests** against `attachParty`
   - **no packet precedes `party:resume` after a reconnect**; reports are volatile; commands queue with their ids, older than 10 s are dropped, only the newest seek is kept; an unacknowledged command is resent after resume
   - blackhole: offline at 5 s without a timeline, engine force-closed, `mustPause` at 15 s, back in sync after return
-  - clock reset on every reconnect, on `suspicious` and on `contradicts`; `visibilitychange` and `online` re-ping without reset
+  - clock reset on every reconnect, on `suspicious` and on `contradicts`; `visibilitychange`, `online` and a `mono` gap over 2000 ms re-ping without reset
   - **no seat (join page, pending knock) is never closed for lack of timelines**; after a reconnect the 5 s starts again at the resume reply
   - `noRoom` ends the party; `noSeat` sets `ended`, resets the queue and offers to join again; offline 11 min then back: never plays between reconnecting and that reply
   - sleep with `mono` frozen and `wall` +20 min: re-pings before any timeline is applied

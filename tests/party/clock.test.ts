@@ -76,11 +76,26 @@ test('suspicious: first call is false, steady one-second calls are false', () =>
   for (let i = 1; i <= 5; i++) assert.equal(c.suspicious(1000 + i * 1000, 1_000_000 + i * 1000), false);
 });
 
-test('suspicious: mono gap over 2000 ms', () => {
+test('suspicious: a mono gap with a matching wall gap is a throttled timer, never suspicious', () => {
   const c = new ServerClock();
   c.suspicious(1000, 1_000_000);
-  assert.equal(c.suspicious(3000, 1_002_000), false);
-  assert.equal(c.suspicious(5100, 1_004_100), true);
+  for (let i = 1; i <= 3; i++) assert.equal(c.suspicious(1000 + i * 60_000, 1_000_000 + i * 60_000), false);
+});
+
+test('suspicious: 250 ms of mono with 20 min of wall is true once', () => {
+  const c = new ServerClock();
+  c.suspicious(1000, 1_000_000);
+  assert.equal(c.suspicious(1250, 1_000_000 + 1_200_000), true);
+  assert.equal(c.suspicious(1500, 1_000_000 + 1_200_250), false);
+});
+
+test('suspicious: wall back 1 h then normal is false, forward 1 h again is true once', () => {
+  const c = new ServerClock();
+  c.suspicious(1000, 10_000_000);
+  assert.equal(c.suspicious(2000, 10_000_000 - 3_600_000 + 1000), false);
+  assert.equal(c.suspicious(3000, 10_000_000 - 3_600_000 + 2000), false);
+  assert.equal(c.suspicious(4000, 10_000_000 + 3000), true);
+  assert.equal(c.suspicious(5000, 10_000_000 + 4000), false);
 });
 
 test('suspicious: wall advances over 1000 ms more than mono (sleep)', () => {
@@ -114,12 +129,24 @@ test('contradicts: false without an estimate', () => {
   assert.equal(new ServerClock().contradicts(1000, 999_999), false);
 });
 
-test('contradicts only when serverTime is ahead by over 300 ms', () => {
+test('contradicts only when serverTime is ahead by over 300 ms plus half the best rtt', () => {
   const c = new ServerClock();
-  sample(c, 0, 0, 5000);
-  const now = c.now(1000)!; // 6000
+  sample(c, 0, 20, 5000);
+  const now = c.now(1000)!;
   assert.equal(c.contradicts(1000, now - 2000), false); // 2 s late
-  assert.equal(c.contradicts(1000, now + 300), false);
-  assert.equal(c.contradicts(1000, now + 301), true);
+  assert.equal(c.contradicts(1000, now + 310), false); // 300 + 10
+  assert.equal(c.contradicts(1000, now + 311), true);
   assert.equal(c.contradicts(1000, now + 2000), true);
+});
+
+test('contradicts: congested best sample tolerates its own error', () => {
+  const c = new ServerClock();
+  // best rtt 2000, all the delay on the way back: estimate 1000 ms low
+  c.add(0, 5000, 2000);
+  const now = c.now(3000)!; // 3000 + 5000 - 1000 = 7000... server really at 8000
+  assert.equal(c.contradicts(3000, now + 1000), false);
+  assert.equal(c.contradicts(3000, now + 1300), false);
+  assert.equal(c.contradicts(3000, now + 1301), true);
+  assert.equal(c.contradicts(3000, now + 20 * 60_000), true);
+  assert.equal(c.contradicts(3000, now - 2000), false);
 });
