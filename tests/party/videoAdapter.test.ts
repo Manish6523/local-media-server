@@ -9,6 +9,8 @@ class FakeVideo extends EventTarget {
   ended = false;
   seeking = false;
   readyState = 4;
+  networkState = 2;
+  defaultPlaybackRate = 2;
   duration = 100;
   muted = false;
   playbackRate = 1.4;
@@ -46,7 +48,7 @@ const settle = async () => { for (let i = 0; i < 4; i++) await Promise.resolve()
 
 /** A fake element on a clock that the poll follows. */
 function setup(t: import('node:test').TestContext, change: (v: FakeVideo) => void = () => {}) {
-  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   let now = 1000;
   const adapter = new VideoAdapter({ canChangeRate: true, now: () => now });
   const v = new FakeVideo();
@@ -101,7 +103,7 @@ test('attach: rate 1, pitch kept, preload auto, muted alone', (t) => {
   for (const muted of [true, false]) {
     const { v } = setup(t, (x) => { x.muted = muted; });
     t.mock.timers.reset();
-    assert.deepEqual([v.playbackRate, v.preservesPitch, v.webkitPreservesPitch, v.preload, v.muted, 'mozPreservesPitch' in v], [1, true, true, 'auto', muted, false]);
+    assert.deepEqual([v.playbackRate, v.preservesPitch, v.webkitPreservesPitch, v.preload, v.muted, 'mozPreservesPitch' in v, v.defaultPlaybackRate], [1, true, true, 'auto', muted, false, 1]);
   }
 });
 
@@ -180,26 +182,85 @@ test('a seek before the metadata of another film is forgotten', (t) => {
   assert.deepEqual(v.seeks, [40]);
 });
 
-test('buffered: of the range the position is in, 0.1 s before it still counts', (t) => {
-  const { adapter, v } = setup(t, (x) => { x.ranges = [[0, 10], [20, 30]]; x.readyState = 3; });
-  for (const [at, want] of [[0, 10], [4, 6], [10, 0], [10.5, 0], [19.89, 0], [19.91, 10.09], [20, 10], [29, 1], [31, 0]] as const) {
+test('buffered: what is there from the position on, over holes of up to 0.3 s, never more', (t) => {
+  const { adapter, v } = setup(t, (x) => { x.ranges = [[0, 10], [20, 30], [30.25, 31], [31.4, 40]]; });
+  for (const [at, want] of [[0, 10], [4, 6], [10, 0], [10.5, 0], [19.6, 0], [19.8, 10.75], [20, 10.75], [29, 1.75], [30.5, 0.5], [31.2, 8.6], [41, 0]] as const) {
     v.time = at;
     assert.ok(Math.abs(adapter.buffered() - want) < 1e-9, `${at}: ${adapter.buffered()}`);
   }
-  for (const [to, want] of [[0, true], [9.9, true], [15, false], [19.8, false], [19.95, true], [30.2, false]] as const) assert.equal(adapter.isBuffered(to), want, `${to}`);
+  v.time = 0;
+  for (const [to, want] of [[0, true], [9.9, true], [15, false], [19.6, false], [19.8, true], [30.1, true], [40.2, false]] as const) assert.equal(adapter.isBuffered(to), want, `${to}`);
 });
 
-test('buffered: a player that can play through is ready, whatever its ranges say', (t) => {
-  const { adapter, v } = setup(t);
-  v.time = 50;
-  for (const [ranges, state, want] of [[[], 4, 2], [[], 3, 0], [[[66, 80]], 4, 2], [[[0, 50.5]], 4, 2], [[[0, 50.5]], 3, 0.5], [[[0, 80]], 4, 30]] as const) {
-    v.ranges = ranges.map(([a, b]) => [a, b]);
-    v.readyState = state;
-    assert.equal(adapter.buffered(), want, `${ranges} ${state}`);
-  }
+test('buffered: readyState 4 alone claims nothing; with nothing loading for 250 ms it has what it wants', async (t) => {
+  const { adapter, v, run, heard } = setup(t, (x) => { x.ranges = [[66, 80]]; x.time = 50; });
+  run(5000);
+  assert.deepEqual([adapter.buffered(), adapter.isBuffered(51)], [0, false], 'loading');
+  v.networkState = 1;
+  const early = new VideoAdapter({ canChangeRate: true, now: () => 1e6 });
+  early.attach(as(v));
+  assert.equal(early.buffered(), 0, 'idle since when is not known');
+  early.dispose();
+  adapter.attach(null);
+  adapter.attach(as(new FakeVideo()));
+  adapter.attach(as(v));
+  await heard();
+  run(200);
+  assert.deepEqual([adapter.buffered(), adapter.isBuffered(51), await heard()], [0, false, 0], 'not for long enough');
+  run(50);
+  assert.deepEqual([adapter.buffered(), adapter.isBuffered(50), adapter.isBuffered(52), adapter.isBuffered(52.1), adapter.isBuffered(49.9)], [2, true, true, false, false]);
+  assert.equal(await heard(), 1, 'told when it has held');
+  v.readyState = 3;
+  assert.equal(adapter.buffered(), 0, 'only with readyState 4');
   v.readyState = 4;
+  v.fire('progress');
+  run(240);
+  assert.equal(adapter.buffered(), 0, 'something still came');
+  run(10);
+  assert.equal(adapter.buffered(), 2);
   adapter.seek(60);
   assert.equal(adapter.buffered(), 0, 'seeking');
+  v.fire('seeking');
+  run(100);
+  v.seeking = false;
+  v.fire('seeked');
+  assert.equal(adapter.buffered(), 0, 'just sought: idle only for a moment');
+  run(100);
+  v.networkState = 2;
+  assert.equal(adapter.buffered(), 0);
+  v.networkState = 1;
+  run(200);
+  assert.equal(adapter.buffered(), 0);
+  run(60);
+  assert.equal(adapter.buffered(), 2);
+  run(1000);
+  v.fire('seeking');
+  v.seeking = true; // a long one
+  run(400);
+  assert.equal(adapter.isBuffered(60), false);
+  v.seeking = false;
+  assert.equal(adapter.buffered(), 0, 'idle meanwhile does not count');
+  run(250);
+  v.ranges = [[60, 63]];
+  assert.equal(adapter.buffered(), 3, 'more where the ranges say more');
+  v.fire('seeking'); // by someone else, done at once
+  assert.equal(adapter.buffered(), 3);
+  v.ranges = [];
+  assert.equal(adapter.buffered(), 0);
+});
+
+test('progress changes with the ranges and with every progress event, also while seeking', (t) => {
+  const { adapter, v } = setup(t, (x) => { x.ranges = [[0, 10], [20, 25]]; });
+  const was = adapter.progress();
+  assert.equal(adapter.progress(), was);
+  adapter.seek(60);
+  assert.equal(adapter.progress(), was);
+  v.ranges = [[0, 10], [20, 25], [66, 66.5]];
+  assert.equal(adapter.progress(), was + 0.5);
+  v.fire('progress');
+  assert.equal(adapter.progress(), was + 1.5);
+  v.fire('suspend', 'seeking');
+  assert.equal(adapter.progress(), was + 1.5);
 });
 
 test('loaded: metadata and a duration that is finite or not known yet', (t) => {
@@ -363,6 +424,23 @@ test('cannotPlay: expected audio and nothing decoded after 3 s of playing', asyn
   assert.equal(adapter.cannotPlay(), false, 'heard after all');
 });
 
+test('a seek by someone else that is over before anyone looked is not playing', (t) => {
+  for (const tell of [true, false]) {
+    const { adapter, v, run } = setup(t, (x) => { x.webkitAudioDecodedByteCount = 0; });
+    adapter.setExpectsAudio(true);
+    v.play(); v.fire('play');
+    run(1000, 1);
+    v.time += 30;
+    if (tell) v.fire('seeking', 'seeked');
+    run(1000, 1);
+    assert.equal(adapter.cannotPlay(), false);
+    run(1200, 1);
+    assert.equal(adapter.cannotPlay(), true);
+    adapter.dispose();
+    t.mock.timers.reset();
+  }
+});
+
 test('cannotPlay by silence is told by the poll', async (t) => {
   const { adapter, v, run, heard } = setup(t, (x) => { x.webkitAudioDecodedByteCount = 0; });
   adapter.setExpectsAudio(true);
@@ -518,12 +596,15 @@ test('no poll is left when the element goes while playing', (t) => {
   let live = 0;
   t.mock.method(globalThis, 'setInterval', () => ++live);
   t.mock.method(globalThis, 'clearInterval', () => { live--; });
+  t.mock.method(globalThis, 'setTimeout', () => ++live);
+  t.mock.method(globalThis, 'clearTimeout', () => { live--; });
   const v = new FakeVideo();
   v.paused = false;
+  v.networkState = 1;
   for (const leave of [(a: VideoAdapter) => a.attach(null), (a: VideoAdapter) => a.dispose()]) {
     const adapter = new VideoAdapter({ canChangeRate: true });
     adapter.attach(as(v));
-    assert.equal(live, 1);
+    assert.equal(live, 2);
     leave(adapter);
     assert.equal(live, 0);
   }

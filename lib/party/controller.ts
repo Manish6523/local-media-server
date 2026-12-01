@@ -12,6 +12,8 @@ export interface PlayerAdapter {
   /** Seconds ahead of the position. */
   buffered(): number;
   isBuffered(to: number): boolean;
+  /** Changes while anything loads, also during a seek; without it the buffer tells. */
+  progress?(): number;
   stalled(): boolean;
   loaded(): boolean;
   seeking(): boolean;
@@ -61,6 +63,8 @@ const PLACE_PAUSED = 0.05;
 const PAUSED_TRIES = 3;
 const SEEK_COST_MAX = 8000;
 const PLAY_COST_MAX = 400;
+/** What starting after a seek tells of going on after one until that is known: no more than a TV leaves alone (ms). */
+const GUESS_MAX = 150;
 /** A seek that ends further away than this was lost, as when the film reloads. */
 const LANDED = 0.5;
 /** A browser's position runs ahead of its sound and picture at first: what it really cost shows after this long (ms). */
@@ -110,12 +114,17 @@ export class SyncController {
 
   private seek: { to: number; at: number; cost: number; clean: boolean } | null = null;
   private starting: { at: number; position: number; clean: boolean; cost: Cost } | null = null;
-  /** Moving again after one of these, on the way to what it cost. */
-  private settling: { cost: Cost; at: number; position: number; until: number } | null = null;
+  /**
+   * On the way to what one of these cost: from `at`, when it would have played from `position` had it cost nothing.
+   * It ends a while after the first movement past `from`; until then `until` is null.
+   */
+  private settling: { cost: Cost; at: number; position: number; from: number; until: number | null } | null = null;
   /** Sought or loaded since it last played. */
   private fresh = true;
-  private stuck: { what: object | 'stall'; since: number; position: number; buffered: number } | null = null;
+  private stuck: { what: object | 'stall'; since: number; position: number; loaded: number } | null = null;
   private readonly seekCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
+  /** From the picture being there until it runs, when it was to play on. */
+  private readonly resumeCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
   private readonly playCost = new Cost(Infinity, PLAY_COST_MAX);
   /** Starting with nothing decoded ahead takes longer than going on from a pause. */
   private readonly freshCost = new Cost(Infinity, PLAY_COST_MAX);
@@ -362,7 +371,8 @@ export class SyncController {
     const now = mono();
     if (this.isBlocked) return this.drifting.restart();
     if (this.isStuck() && this.jump(target, true)) return;
-    const isSlow = this.starting !== null && now - this.starting.at < PLAY_START;
+    const first = this.starting ?? (this.settling?.until === null ? this.settling : null);
+    const isSlow = first !== null && now - first.at < PLAY_START;
     if (!this.isLoaded() || this.seek || adapter.seeking() || isSlow || (adapter.paused() && !adapter.ended())) {
       return this.drifting.restart();
     }
@@ -430,6 +440,7 @@ export class SyncController {
     const { adapter } = this.o;
     if (r === 1) this.clear('rateEnd');
     if (r === this.rate || !adapter.canChangeRate) return;
+    if (r !== 1) this.settling = null; // what follows is not the player's own pace
     if (this.attempt(() => adapter.setRate(r))) this.rate = r;
   }
 
@@ -521,7 +532,9 @@ export class SyncController {
 
   private cost(target: Target): number {
     if (!target.play) return 0;
-    return this.seekCost.value() + (this.o.adapter.paused() ? this.freshCost.value() : 0);
+    const { seekCost, freshCost, resumeCost } = this;
+    const then = this.o.adapter.paused() ? freshCost.value() : resumeCost.value(freshCost, GUESS_MAX);
+    return seekCost.value() + then;
   }
 
   /** Without an example from a pause it starts at its moment, rather than too early by what a seek costs. */
@@ -562,6 +575,7 @@ export class SyncController {
       this.clear('rateEnd');
     }
     const loaded = this.isLoaded();
+    if (loaded && !this.wasLoaded) this.fresh = true;
     if (loaded && !this.wasLoaded && !this.seek) { // loaded again: it may be anywhere
       this.tries = 0;
       if (this.rate !== 1 && !Number.isNaN(this.rate)) this.setRate(1);
@@ -579,8 +593,10 @@ export class SyncController {
     const playable = adapter.paused() ? 0 : (now - seek.at) / 1000;
     const isThere = ahead >= -LANDED && ahead <= LANDED + playable;
     if (!isThere || !seek.clean) return;
-    if (adapter.paused()) this.seekCost.learn(now - seek.at);
-    else this.settle({ cost: this.seekCost, at: seek.at, position: seek.to }, now);
+    const cost = Math.max(0, now - seek.at - (adapter.paused() ? 0 : Math.max(0, ahead) * 1000));
+    this.seekCost.learn(cost);
+    if (adapter.paused()) return;
+    this.settling = { cost: this.resumeCost, at: seek.at + cost, position: seek.to, from: adapter.position(), until: null };
   }
 
   private observeStart(now: number): void {
@@ -589,25 +605,31 @@ export class SyncController {
     if (!starting) return;
     if (adapter.stalled()) starting.clean = false;
     const moved = adapter.position() - starting.position;
-    if (moved > 0 && starting.clean) this.settle(starting, now);
+    if (moved > 0 && starting.clean) {
+      this.settling = { cost: starting.cost, at: starting.at, position: starting.position, from: starting.position, until: null };
+      this.observeSettling(now, false);
+    }
     if (moved !== 0) this.starting = null;
-  }
-
-  private settle(what: { cost: Cost; at: number; position: number }, now: number): void {
-    const { cost, at, position } = what;
-    this.settling = { cost, at, position, until: now + SETTLE - (this.o.adapter.position() - position) * 1000 };
-    this.observeSettling(now, false);
   }
 
   private observeSettling(now: number, isGap: boolean): void {
     const { adapter } = this.o;
     const { settling } = this;
     if (!settling) return;
-    if (isGap || adapter.paused() || adapter.seeking() || adapter.stalled()) this.settling = null;
-    else if (now >= settling.until) {
+    const position = adapter.position();
+    const moved = position - settling.position;
+    const isSought = moved < -LANDED || moved > LANDED + (now - settling.at) / 1000; // by someone else
+    if (isGap || isSought || adapter.paused() || adapter.seeking() || adapter.stalled()) {
       this.settling = null;
-      settling.cost.learn(now - settling.at - (adapter.position() - settling.position) * 1000);
+      return;
     }
+    if (settling.until === null) {
+      if (position <= settling.from) return;
+      settling.until = now + SETTLE - (position - settling.from) * 1000;
+    }
+    if (now < settling.until) return;
+    this.settling = null;
+    settling.cost.learn(now - settling.at - moved * 1000);
   }
 
   private observeStuck(now: number): void {
@@ -618,11 +640,11 @@ export class SyncController {
       return;
     }
     const position = adapter.position();
-    const buffered = adapter.buffered();
+    const loaded = adapter.progress?.() ?? adapter.buffered();
     const last = this.stuck;
     const isNew = !last || last.what !== what;
-    if (isNew || position !== last.position || buffered > last.buffered + EPSILON) {
-      this.stuck = { what, since: isNew && this.seek ? this.seek.at : now, position, buffered };
+    if (isNew || position !== last.position || (adapter.progress ? loaded !== last.loaded : loaded > last.loaded + EPSILON)) {
+      this.stuck = { what, since: isNew && this.seek ? this.seek.at : now, position, loaded };
     }
   }
 

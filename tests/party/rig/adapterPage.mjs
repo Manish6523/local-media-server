@@ -11,7 +11,7 @@ const bundle = () => (bundling ??= build({
   stdin: {
     contents: `export { VideoAdapter } from './lib/party/videoAdapter'; export { SyncController } from './lib/party/controller';
       export { TimelineQueue, positionAt, applyPlay, applyPause, applySeek } from './lib/party/timeline'; export { PROTOCOL } from './lib/party/protocol';`,
-    resolveDir: ROOT, loader: 'ts',
+    resolveDir: process.env.PARTY_SOURCES || ROOT, loader: 'ts',
   },
   // .ts first: a compiled twin in lib/party must not shadow the source.
   resolveExtensions: ['.ts', '.js'], bundle: true, write: false, format: 'iife', globalName: 'party', target: 'es2020',
@@ -73,7 +73,7 @@ const HARNESS = `(() => {
     command(what, { to, lead = 200, sync = 3000 } = {}) {
       const t = rig.queue.latest();
       const at = Math.max(t.at, Math.round(serverNow() + lead));
-      const next = what === 'play' ? party.applyPlay(t, at) : what === 'pause' ? party.applyPause(t, at) : party.applySeek(t, to, at);
+      const next = what === 'jump' ? { ...party.applySeek(t, to, at), playing: true, intent: true } : what === 'play' ? party.applyPlay(t, at) : what === 'pause' ? party.applyPause(t, at) : party.applySeek(t, to, at);
       rig.queue.accept(next);
       rig.synced = rig.inSync(sync);
       rig.controller.wake();
@@ -94,11 +94,38 @@ const HARNESS = `(() => {
       }
       return Math.max(0, off - at);
     },
+    /** What the element itself says, for judging the adapter by. */
+    element() {
+      const v = rig.video;
+      let ahead = 0, at = v.currentTime;
+      for (let i = 0; i < v.buffered.length; i++) {
+        const from = v.buffered.start(i), to = v.buffered.end(i);
+        if (to <= at) continue;
+        if (from > at + 0.3) break;
+        ahead += to - Math.max(from, at);
+        at = to;
+      }
+      return { ahead, readyState: v.readyState, networkState: v.networkState };
+    },
+    /** Waits until the adapter says it is ready, then plays: what was really there, and when it ran dry (ms, null: not within \`ms\`). */
+    async readyThenPlay(ms, limit) {
+      const v = rig.video;
+      const from = serverNow();
+      while (!rig.isReady() && serverNow() - from < limit) await sleep(5);
+      const out = { ...rig.element(), took: serverNow() - from, isReady: rig.isReady(), said: rig.adapter.buffered(), dry: null };
+      const at = v.currentTime;
+      const began = serverNow();
+      v.addEventListener('waiting', () => { out.dry ??= serverNow() - began; });
+      await Promise.race([rig.adapter.play(), sleep(ms)]);
+      while (serverNow() - began < ms && out.dry === null) await sleep(10);
+      out.played = v.currentTime - at;
+      return out;
+    },
     isReady: () => !rig.adapter.seeking() && rig.adapter.buffered() >= 2,
     info: () => ({ position: rig.adapter.position(), paused: rig.adapter.paused(), buffered: rig.adapter.buffered(), stalled: rig.adapter.stalled(),
       seeking: rig.adapter.seeking(), cannotPlay: rig.adapter.cannotPlay(), ended: rig.adapter.ended(), mediaId: rig.adapter.mediaId(),
       readyState: rig.video.readyState, rate: rig.video.playbackRate, drift: rig.controller ? rig.controller.drift() : null,
-      playCost: rig.controller ? rig.controller.playCost.value() : null, freshCost: rig.controller ? rig.controller.freshCost.value() : null, seekCost: rig.controller ? rig.controller.seekCost.value() : null }),
+      playCost: rig.controller ? rig.controller.playCost.value() : null, freshCost: rig.controller ? rig.controller.freshCost.value() : null, resumeCost: rig.controller ? rig.controller.resumeCost?.value() ?? null : null, seekCost: rig.controller ? rig.controller.seekCost.value() : null }),
     /** Frames on screen against the timeline (or the adapter), in seconds; positive is ahead. */
     async look(n, every = 60) {
       const out = [];

@@ -13,9 +13,9 @@ export class Cost {
     if (this.samples.length > SAMPLES) this.samples.shift();
   }
 
-  /** While nothing is known, what `other` says, else 0. Of an even number, the lower one in the middle. */
-  value(other?: Cost): number {
+  /** While nothing is known, what `other` says, up to `most`, else 0. Of an even number, the lower one in the middle. */
+  value(other?: Cost, most = Infinity): number {
     const s = [...this.samples].sort((a, b) => a - b);
-    return s.length ? Math.min(this.useMax, s[(s.length - 1) >> 1]) : other?.value() ?? 0;
+    return s.length ? Math.min(this.useMax, s[(s.length - 1) >> 1]) : Math.min(most, other?.value() ?? 0);
   }
 }

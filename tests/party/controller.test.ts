@@ -714,6 +714,155 @@ test('what starting costs is seen once it has settled, and a start after a seek 
   for (const [i, e] of errors.slice(1).entries()) near(e, 0, 0.02, `start ${i + 2}`);
 });
 
+/** Going on after a seek takes `resume` ms of standing still, starting after one `fresh`, going on from a pause nothing. */
+function withResume(w: ReturnType<typeof setup>, fresh: number, resume = fresh) {
+  const play = w.player.play.bind(w.player);
+  const seek = w.player.seek.bind(w.player);
+  const inside = w.player as unknown as { startAt: number; seekDone: number; isPaused: boolean };
+  let isFresh = true;
+  w.player.play = () => {
+    w.player.playLatency = isFresh ? fresh : 0;
+    isFresh = false;
+    return play();
+  };
+  w.player.seek = (to) => {
+    seek(to);
+    isFresh = inside.isPaused;
+    if (!inside.isPaused) inside.startAt = inside.seekDone + resume;
+  };
+  return w;
+}
+async function roomSeek(w: ReturnType<typeof setup>, position: number) {
+  w.send({ playing: false, position });
+  await w.advance(1500);
+  w.send({ playing: true, position, at: w.now()! + 400 });
+  await w.advance(6000);
+}
+
+test('I2: a seek, going on after it and starting after it are learned apart', async () => {
+  const a = withResume(setup({ position: 0, seekCost: 100, checks: true, eventDelay: 5 }), 100);
+  for (let i = 1; i <= 6; i++) await roomSeek(a, i * 100);
+  a.send({ playing: true, position: 2000 });
+  await a.advance(900);
+  near(a.error(), 0, 0.02, 'the first seek while playing, after those of a room');
+
+  const b = withResume(setup({ position: 0, seekCost: 100, checks: true, eventDelay: 5 }), 100);
+  await roomSeek(b, 100);
+  for (let i = 1; i <= 6; i++) { b.send({ playing: true, position: i * 300 }); await b.advance(6000); }
+  near(b.error(), 0, 0.02);
+  b.send({ playing: false, position: 50 });
+  await b.advance(2000);
+  b.send({ playing: true, position: 3000 });
+  await b.advance(900);
+  near(b.error(), 0, 0.02, 'from a pause, after seeks while playing');
+
+  const c = withResume(setup({ position: 0, seekCost: 100, checks: true, eventDelay: 5 }), 60, 250); // not the same
+  for (let i = 1; i <= 3; i++) await roomSeek(c, i * 100);
+  for (let i = 1; i <= 3; i++) { c.send({ playing: true, position: i * 300 }); await c.advance(6000); }
+  c.send({ playing: true, position: 3000 });
+  await c.advance(900);
+  near(c.error(), 0, 0.02);
+  c.send({ playing: false, position: 50 });
+  await c.advance(2000);
+  c.send({ playing: true, position: 3000 });
+  await c.advance(900);
+  near(c.error(), 0, 0.02);
+});
+
+test('I4: what comes after a seek is learned from its first movement, however long that takes', async () => {
+  for (const canChangeRate of [true, false]) {
+    for (const resume of [450, 700, 1500]) {
+      const w = withResume(setup({ position: 0, seekCost: 300, checks: true, eventDelay: 5, canChangeRate }), 300, resume);
+      await roomSeek(w, 100);
+      for (let i = 1; i <= 2; i++) { w.send({ playing: true, position: i * 300 }); await w.advance(12_000); }
+      w.player.clear();
+      w.send({ playing: true, position: 3000 });
+      await w.advance(60_000);
+      assert.equal(w.seeks().length, 1, `${resume} ${canChangeRate}`);
+      near(w.error(), 0, 0.05);
+    }
+  }
+});
+
+test('I1: a seek under way that loads is not made again; one that stopped loading is', async () => {
+  for (const isPlaying of [true, false]) {
+    const w = await playing();
+    let loaded = 5;
+    Object.assign(w.player, { progress: () => loaded });
+    w.player.seekCost = 1e9;
+    w.send({ playing: isPlaying, position: 2000 });
+    for (let i = 0; i < 30; i++) { // any change, also when old data goes
+      loaded += i % 2 ? 1.2 : -3;
+      await w.checked(1000);
+    }
+    assert.equal(w.seeks().length, 1);
+    assert.equal(w.controller.report().buffered, 0);
+    await w.checked(8500);
+    assert.equal(w.seeks().length, 2);
+  }
+});
+
+test('what is corrected by rate, sought by someone else, or loading again teaches nothing wrong', async () => {
+  // Corrected while it settles.
+  const w = withResume(setup({ position: 10 }), 120);
+  w.send({ playing: true, position: 10 });
+  await w.advance(130);
+  w.controller.check();
+  for (let i = 0; i < 4; i++) { await w.advance(60); w.driftTo(0.2); w.controller.check(); }
+  assert.ok(w.player.rate > 1);
+  await w.advance(400);
+  w.controller.check();
+  w.send({ playing: false, position: 500 });
+  await w.advance(100);
+  w.player.clear();
+  w.send({ playing: true, position: 500, at: w.now()! + 600 });
+  await w.advance(590);
+  assert.deepEqual(w.player.of('play'), [], 'rate');
+
+  // Far ahead at the first look: someone else's seek, not 0 ms.
+  const s = withResume(setup({ position: 10 }), 120);
+  s.send({ playing: true, position: 10 });
+  for (let i = 0; i < 2; i++) { // once would be the whole of what is known
+    await s.advance(50);
+    s.player.place(40);
+    await s.advance(150);
+    s.controller.check();
+    await s.advance(1000);
+    s.controller.check();
+    s.send({ playing: false, position: 500 + i });
+    await s.advance(300);
+    s.send({ playing: true, position: 500 + i });
+  }
+  await s.advance(1000);
+  s.controller.check();
+  s.send({ playing: false, position: 800 });
+  await s.advance(300);
+  s.player.clear();
+  s.send({ playing: true, position: 800, at: s.now()! + 600 });
+  await s.advance(610);
+  near(s.player.of('play')[0].at, s.clock.time - 10 - 120, 10, 'sought');
+
+  // The same film again: starting costs what it does after a seek.
+  const l = withResume(setup({ position: 10, checks: true }), 120);
+  for (let i = 1; i <= 3; i++) await roomSeek(l, i * 100);
+  l.send({ playing: false, position: 700 });
+  await l.advance(1500);
+  l.send({ playing: true, position: 700 });
+  await l.advance(6000);
+  l.send({ playing: false, position: l.target() });
+  await l.advance(500);
+  const at = l.player.position();
+  l.player.unload();
+  await l.advance(300);
+  l.player.place(at);
+  l.player.load();
+  await l.advance(300);
+  l.player.clear();
+  l.send({ playing: true, position: at, at: l.now()! + 600 });
+  await l.advance(610);
+  near(l.player.of('play')[0].at, l.clock.time - 10 - 120, 10, 'loaded again');
+});
+
 test('a seek while playing is aimed by when the picture ran again, not by when it was there', async () => {
   const w = await playing({ seekCost: 200 });
   const { position } = w.player;

@@ -155,7 +155,8 @@ test('blackhole for 10 s passes no byte and closes no socket', { timeout: 60000 
 });
 
 // Chrome reads ahead, so a throttle applied after load only produces a stall once the buffer drains.
-const THROTTLE_PERCENT = Number(process.env.RIG_THROTTLE_PERCENT || 60);
+// How much it has by then varies: at 60% that took 46 to over 120 s.
+const THROTTLE_PERCENT = Number(process.env.RIG_THROTTLE_PERCENT || 20);
 test(`throttling a 180 s clip to ${THROTTLE_PERCENT}% after load produces a waiting event within 120 s`, { timeout: 240000 }, async () => {
   const proxy = await startProxy((await getRig()).port);
   const page = await launch(proxy.origin);
@@ -165,6 +166,7 @@ test(`throttling a 180 s clip to ${THROTTLE_PERCENT}% after load produces a wait
     await page.eval(`window.__waiting = 0; const v = document.querySelector('video'); v.addEventListener('waiting', () => window.__waiting++); v.muted = true; v.play().then(() => true)`);
     await page.waitFor("document.querySelector('video').currentTime > 2", 20000);
     const kbps = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=bit_rate', '-of', 'default=nw=1:nk=1', long], { encoding: 'utf8' })) / 1000;
+    await page.eval('window.__waiting = 0');
     proxy.set({ kbps: Math.round((kbps * THROTTLE_PERCENT) / 100) });
     const began = Date.now();
     await page.waitFor('window.__waiting > 0', 120000);

@@ -22,8 +22,11 @@ const STALL_AFTER = 400;
 /** Moved (s). */
 const PROGRESS = 0.01;
 const END = 0.05;
-/** Data starting this much after the position is played all the same. */
-const RANGE_START = 0.1;
+/** Data starting this much (s) after the position, or after other data, is played all the same. */
+const HOLE = 0.3;
+/** Nothing loading and nothing new for this long (ms): it has all it wants. */
+const IDLE_FOR = 250;
+const IDLE = 1;
 /** Without any sound decoded after playing this long (s), there will be none. */
 const AUDIO_AFTER = 3;
 
@@ -43,6 +46,8 @@ export class VideoAdapter implements PlayerAdapter {
   private scheduled = false;
   private poll: ReturnType<typeof setInterval> | null = null;
   private said = '';
+  /** Until idle has held. */
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   private expectsAudio = false;
   private userMuted: boolean | null = null;
@@ -56,6 +61,9 @@ export class VideoAdapter implements PlayerAdapter {
   /** The last progress, while it should be playing. */
   private moved: { position: number; at: number } | null = null;
   private waitingAt: number | null = null;
+  /** When it last loaded or sought. */
+  private busyAt = 0;
+  private loads = 0;
 
   constructor(o: VideoAdapterOptions) {
     this.canChangeRate = o.canChangeRate;
@@ -72,7 +80,8 @@ export class VideoAdapter implements PlayerAdapter {
       this.letGo();
       this.element++;
       this.forget();
-      el.playbackRate = 1;
+      this.busyAt = this.now();
+      el.defaultPlaybackRate = el.playbackRate = 1; // loading goes back to the default
       for (const name of ['preservesPitch', 'webkitPreservesPitch', 'mozPreservesPitch']) {
         if (name in el) (el as unknown as Record<string, boolean>)[name] = true;
       }
@@ -127,14 +136,27 @@ export class VideoAdapter implements PlayerAdapter {
   buffered(): number {
     const { el } = this;
     if (!el || this.seeking()) return 0;
-    const end = this.rangeEnd(el.currentTime);
-    const ahead = end === null ? 0 : Math.max(0, end - el.currentTime);
-    // Chrome guesses the ranges of a file from its bytes: with a varying bitrate, or in MKV, they are seconds off or missing.
-    return el.readyState === 4 ? Math.max(ahead, READY_BUFFER) : ahead;
+    let ahead = 0;
+    for (const [start, end] of this.ahead()) ahead += end - start;
+    return this.isSettled() ? Math.max(ahead, READY_BUFFER) : ahead;
   }
 
   isBuffered(to: number): boolean {
-    return this.rangeEnd(to) !== null;
+    const { el } = this;
+    if (!el || this.seeking()) return false;
+    if (this.isSettled() && to >= el.currentTime && to <= el.currentTime + READY_BUFFER) return true;
+    for (let i = 0; i < el.buffered.length; i++) {
+      if (to >= el.buffered.start(i) - HOLE && to <= el.buffered.end(i)) return true;
+    }
+    return false;
+  }
+
+  /** Changes while anything loads, also where the ranges do not show it. */
+  progress(): number {
+    const { el } = this;
+    let total = this.loads;
+    for (let i = 0; el && i < el.buffered.length; i++) total += el.buffered.end(i) - el.buffered.start(i);
+    return total;
   }
 
   stalled(): boolean {
@@ -205,6 +227,7 @@ export class VideoAdapter implements PlayerAdapter {
     el.addEventListener('timeupdate', this.look);
     this.sample();
     this.setPoll();
+    this.waitForIdle();
   }
 
   private unbind(): void {
@@ -216,6 +239,7 @@ export class VideoAdapter implements PlayerAdapter {
     this.el = null;
     this.away = el;
     this.setPoll();
+    this.waitForIdle();
   }
 
   /** It is someone else's now. */
@@ -232,7 +256,10 @@ export class VideoAdapter implements PlayerAdapter {
   /** A media event is the only moment some of this shows. */
   private readonly onNews = (e: Event): void => {
     if (e.type === 'emptied') this.forget(true);
+    if (e.type === 'seeking' || e.type === 'seeked') this.moved = this.waitingAt = null;
     this.sample();
+    if (e.type === 'progress') this.loads++;
+    if (e.type === 'progress' || e.type === 'seeking') this.busyAt = this.now();
     const { el } = this;
     if (e.type === 'loadedmetadata' && el && this.wanted !== null) {
       const to = this.wanted;
@@ -240,10 +267,10 @@ export class VideoAdapter implements PlayerAdapter {
       if (!el.seeking && Math.abs(el.currentTime - to) > PROGRESS) this.seek(to);
     }
     if (e.type === 'seeking') this.reachedEnd = false;
-    if (e.type === 'seeking' || e.type === 'seeked') this.moved = this.waitingAt = null;
     if (e.type === 'ended' && el?.ended) this.reachedEnd = true;
     if (e.type === 'waiting' && this.moved) this.waitingAt = this.position();
     this.setPoll();
+    this.waitForIdle();
     this.schedule();
   };
 
@@ -257,6 +284,16 @@ export class VideoAdapter implements PlayerAdapter {
     if (isOn === (this.poll !== null)) return;
     if (this.poll !== null) clearInterval(this.poll);
     this.poll = isOn ? setInterval(this.look, POLL) : null;
+  }
+
+  private waitForIdle(): void {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    if (this.el?.networkState !== IDLE || this.el.seeking) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.schedule();
+    }, Math.max(0, this.busyAt + IDLE_FOR - this.now()));
   }
 
   private summary(): string {
@@ -281,6 +318,7 @@ export class VideoAdapter implements PlayerAdapter {
       this.src = src;
       this.forget();
     } else if (el.readyState === 0) this.forget(true);
+    if (el.seeking || el.networkState !== IDLE) this.busyAt = this.now();
     const position = el.currentTime;
     if (!el.seeking && (el.ended || (el.duration > 0 && position >= el.duration))) this.reachedEnd = true;
     if (el.paused || el.seeking || el.ended) {
@@ -288,18 +326,36 @@ export class VideoAdapter implements PlayerAdapter {
       return;
     }
     if (this.waitingAt !== null && Math.abs(position - this.waitingAt) > PROGRESS) this.waitingAt = null;
-    if (this.moved && position > this.moved.position) this.played += position - this.moved.position;
+    if (this.moved && position > this.moved.position) { // further than time allows is a seek
+      const most = ((this.now() - this.moved.at) / 1000) * Math.max(1, el.playbackRate) + PROGRESS;
+      this.played += Math.min(most, position - this.moved.position);
+    }
     if (position !== this.moved?.position) this.moved = { position, at: this.now() };
   }
 
-  private rangeEnd(at: number): number | null {
-    const { el } = this;
-    if (!el || this.seeking()) return null;
-    const ranges = el.buffered;
+  /** The pieces of data it will play from here without a stop. */
+  private ahead(): [number, number][] {
+    const ranges = this.el!.buffered;
+    const pieces: [number, number][] = [];
+    let at = this.el!.currentTime;
     for (let i = 0; i < ranges.length; i++) {
-      if (at >= ranges.start(i) - RANGE_START && at <= ranges.end(i)) return ranges.end(i);
+      const end = ranges.end(i);
+      if (end <= at) continue;
+      const start = Math.max(at, ranges.start(i));
+      if (start > at + HOLE) break;
+      pieces.push([start, end]);
+      at = end;
     }
-    return null;
+    return pieces;
+  }
+
+  /**
+   * It has loaded all it wants from here. Chrome guesses the ranges of a file from its bytes: in MKV, or with a varying
+   * bitrate, they are seconds off or missing. readyState 4 alone means a fraction of a second.
+   */
+  private isSettled(): boolean {
+    this.sample();
+    return this.el?.readyState === 4 && this.now() - this.busyAt >= IDLE_FOR;
   }
 
   // ---- telling

@@ -76,7 +76,7 @@ test('steady play follows the timeline on screen', { timeout: 90000 }, async (t)
   const s = stats(seen.map((m) => m.offTimeline));
   const i = await info(page);
   show(`steady play on screen against the timeline: ${s}; by currentTime: ${stats(seen.map((m) => m.drift))}`);
-  show(`learned: play ${i.playCost.toFixed(0)} ms, after a seek ${i.freshCost.toFixed(0)} ms, seek ${i.seekCost.toFixed(0)} ms; load ${os.loadavg()[0].toFixed(2)}, cpuLag ${rig.cpuLag()} ms`);
+  show(`learned: play ${i.playCost.toFixed(0)} ms, after a seek ${i.freshCost.toFixed(0)} ms, going on after a seek ${i.resumeCost.toFixed(0)} ms, seek ${i.seekCost.toFixed(0)} ms; load ${os.loadavg()[0].toFixed(2)}, cpuLag ${rig.cpuLag()} ms`);
   assert.ok(seen.every((m) => m.playing));
   assert.ok(s.p95 <= 0.1, `${s}`);
 });
@@ -117,7 +117,7 @@ test('starts are at their moment once the play cost is known', { timeout: 120000
     await page.eval(`rig.command('pause'); rig.sleep(900)`);
   }
   show(`300 ms after a start, on screen: ${stats(starts.slice(2).map((s) => s.off))}; first ${starts[0].off.toFixed(3)}; costs ${starts.map((s) => s.cost.toFixed(0))}`);
-  for (const s of starts.slice(2)) assert.ok(Math.abs(s.off) <= 0.1, `${starts.map((x) => x.off.toFixed(3))}`);
+  for (const s of starts.slice(2)) assert.ok(Math.abs(s.off) <= 0.06, `${starts.map((x) => x.off.toFixed(3))}`);
 });
 
 test('20 random seeks end within 0.1 s, 10 playing and 10 paused', { timeout: 180000 }, async (t) => {
@@ -150,6 +150,108 @@ test('20 random seeks end within 0.1 s, 10 playing and 10 paused', { timeout: 18
   for (const c of landing) assert.ok(Math.abs(c.landed - c.x) <= 0.1 + c.took / 1e6, `${js(c)}`);
   for (const o of [...later, ...paused]) assert.ok(Math.abs(o) <= 0.1, `on screen ${[...later, ...paused].map((x) => x.toFixed(3))}`);
   for (const b of back) assert.ok(b <= 2000, `in sync after ${back.map(Math.round)}`);
+});
+
+const roomSeek = async (page, to) => { // everyone there first, then play
+  await page.eval(`rig.command('pause'); rig.sleep(400).then(() => { rig.command('seek', { to: ${to} }); return rig.sleep(250); }).then(() => rig.until(() => rig.isReady()))`);
+};
+const errorAfter = async (page, what, ms, options = {}) => {
+  await page.eval(`rig.command(${js(what)}, ${js({ lead: 500, ...options })}); rig.sleep(${(options.lead ?? 500) + ms})`);
+  return (await page.eval('rig.look(3, 10)'))[1].offTimeline;
+};
+
+test('0.4 s after their moment, on screen: learned starts are within 0.06 s, seeks within 0.05 s in the middle, whatever they were learned from', { timeout: 240000 }, async (t) => {
+  const page = await open(t, { src: src(clip), position: 10 });
+  const rand = random(5);
+  const anywhere = () => 5 + rand() * 90;
+  const off = { afterSeek: [], afterPause: [], playing: [], playingAfterPlaying: [], paused: [] };
+  for (let i = 0; i < 8; i++) {
+    await roomSeek(page, anywhere());
+    const e = await errorAfter(page, 'play', 400);
+    if (i >= 2) off.afterSeek.push(e);
+    await sleep(900);
+  }
+  for (let i = 0; i < 6; i++) {
+    await page.eval(`rig.command('pause'); rig.sleep(900)`);
+    const was = await page.eval('-rig.controller.drift()'); // a pause may be up to 0.05 s off
+    off.afterPause.push((await errorAfter(page, 'play', 400)) - was);
+    await sleep(900);
+  }
+  // Seeking costs what it costs whatever the last ones were: after rooms' seeks, after seeks while playing, and paused again.
+  const first = async (to) => { await roomSeek(page, to); await errorAfter(page, 'play', 1500); };
+  for (let i = 0; i < 5; i++) {
+    for (let k = 0; k < 3; k++) await first(anywhere());
+    off.playing.push(await errorAfter(page, 'seek', 500, { to: anywhere(), lead: 100 }));
+    await sleep(1500);
+  }
+  for (let i = 0; i < 7; i++) {
+    const e = await errorAfter(page, 'seek', 500, { to: anywhere(), lead: 100 });
+    if (i >= 2) off.playingAfterPlaying.push(e);
+    await sleep(1500);
+  }
+  for (let i = 0; i < 5; i++) {
+    await page.eval(`rig.command('pause'); rig.sleep(600)`);
+    off.paused.push(await errorAfter(page, 'jump', 500, { to: anywhere(), lead: 0 }));
+    await sleep(1500);
+    for (let k = 0; k < 2; k++) { await page.eval(`rig.command('seek', { to: ${anywhere()} }); rig.sleep(1500)`); }
+  }
+  for (const [what, list] of Object.entries(off)) show(`0.4 s after, ${what}: ${stats(list)}`);
+  for (const what of ['afterSeek', 'afterPause']) assert.ok(stats(off[what]).worst <= 0.06, `${what} ${stats(off[what])}`);
+  // How long one seek takes varies by 0.05 s by itself, so these are judged by the middle.
+  for (const what of ['playing', 'playingAfterPlaying', 'paused']) {
+    const s = stats(off[what]);
+    assert.ok(Math.abs(s.signed) <= 0.05 && s.worst <= 0.12, `${what} ${s}`);
+  }
+});
+
+const THROTTLES = [1000, 2000, 2500, 3500];
+test('on a network slower than the film it is ready only with 2 s there, and plays them', { timeout: 420000 }, async (t) => {
+  const proxy = await startProxy(rig.port);
+  t.after(() => proxy.close());
+  const page = await launch(proxy.origin);
+  pages.add(page);
+  t.after(() => { pages.delete(page); return page.close(); });
+  const bad = [];
+  for (const mode of ['seek', 'gather', 'load']) {
+    for (const kbps of THROTTLES) {
+      proxy.set({ kbps: mode === 'load' ? kbps : 0 });
+      await ready(page);
+      await page.eval(`rig.start({ src: ${js(src(long))} + '&x=${mode}${kbps}', controller: false }); true`);
+      if (mode !== 'load') {
+        await page.eval(`rig.until(() => rig.isReady(), 20000)`);
+        if (mode === 'gather') await page.eval(`rig.adapter.play().then(() => rig.sleep(1500))`);
+        proxy.set({ kbps });
+        await page.eval('rig.adapter.seek(100); true');
+        if (mode === 'gather') await page.eval(`rig.until(() => rig.adapter.stalled(), 60000).then(() => rig.adapter.pause())`);
+      }
+      const r = await page.eval('rig.readyThenPlay(2000, 25000)');
+      show(`${mode} ${kbps} kbps: ready after ${(r.took / 1000).toFixed(1)} s saying ${r.said.toFixed(2)}; element ${r.ahead.toFixed(2)} s ahead, readyState ${r.readyState}, network ${r.networkState}; ${r.dry === null ? 'not dry' : `dry ${r.dry.toFixed(0)} ms`} within 2 s of play, ${r.played.toFixed(2)} s played`);
+      // At the start of a file Chrome counts its index as film, about 0.4 s of this one: at 1000 kbps that is the difference.
+      // Elsewhere the last 0.2 s may be missing: the end of what came is not decoded without what follows it.
+      const isDry = r.dry !== null && r.played < (mode === 'load' && kbps === 1000 ? 1.3 : 1.8);
+      const isRight = r.isReady && !isDry && (r.ahead >= 1.9 || r.networkState === 1);
+      if (!isRight) bad.push(`${mode} ${kbps} ${js(r)}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('a slow seek that loads is not made again; one that loads nothing is', { timeout: 120000 }, async (t) => {
+  const proxy = await startProxy(rig.port);
+  t.after(() => proxy.close());
+  const page = await open(t, { src: src(long), position: 5 }, proxy.origin);
+  proxy.set({ kbps: 60 });
+  const seeks = () => page.eval(`rig.calls.filter((c) => c.name === 'seek').length`);
+  await page.eval(`rig.calls.length = 0; rig.command('seek', { to: 100 }); true`);
+  await sleep(14000);
+  assert.deepEqual([(await info(page)).seeking, await seeks()], [true, 1], 'left to load');
+  proxy.set({ kbps: 0 });
+  await page.eval('rig.until(() => rig.isReady(), 15000)');
+  proxy.set({ blackhole: true });
+  await page.eval(`rig.calls.length = 0; rig.command('seek', { to: 150 }); true`);
+  await sleep(10500);
+  assert.equal(await seeks(), 2);
+  proxy.set({ blackhole: false });
 });
 
 test('two pages on one timeline show the same', { timeout: 120000 }, async (t) => {
@@ -350,7 +452,7 @@ test('a real film: plays, and 10 random seeks land and go on', { skip: EPISODE ?
   await play(page, 4000);
   const steady = stats(await page.eval(`(async () => { const out = []; for (let i = 0; i < 60; i++) { out.push(rig.controller.drift()); await rig.sleep(50); } return out; })()`));
   const rand = random(11);
-  const seeks = [], back = [], inRoom = [];
+  const seeks = [], back = [], inRoom = [], readyIn = [];
   const ms = (list) => { const x = [...list].sort((a, b) => a - b); return `median ${x[x.length >> 1].toFixed(0)}, worst ${x.at(-1).toFixed(0)} ms`; };
   const seekTo = async () => {
     const to = 30 + rand() * (film - 90);
@@ -374,6 +476,7 @@ test('a real film: plays, and 10 random seeks land and go on', { skip: EPISODE ?
     await page.eval(`rig.command('pause'); rig.sleep(300)`);
     const to = await seekTo();
     await page.eval('rig.until(() => rig.isReady(), 5000)');
+    readyIn.push(await page.eval(`rig.serverNow() - ${seeks.at(-1).at}`));
     const { position } = await info(page);
     assert.ok(Math.abs(position - to) <= 0.1, `${position} for ${to}`);
     await page.eval(`rig.command('play'); true`);
@@ -383,10 +486,11 @@ test('a real film: plays, and 10 random seeks land and go on', { skip: EPISODE ?
   const i = await info(page);
   const decoded = await page.eval('rig.video.webkitAudioDecodedByteCount');
   const s = stats(seeks.map((c) => c.landed - c.x));
-  show(`real film: steady by currentTime ${steady}; seeks landed ${s}; to playable ${ms(seeks.map((c) => c.playable))}; in sync within 0.1 s ${ms(back)} after a seek while playing, ${ms(inRoom)} after play in a room`);
-  show(`real film: play cost ${i.playCost.toFixed(0)}, after a seek ${i.freshCost.toFixed(0)}, seek cost ${i.seekCost.toFixed(0)} ms; audio decoded ${decoded} bytes`);
+  show(`real film: steady by currentTime ${steady}; seeks landed ${s}; to playable ${ms(seeks.map((c) => c.playable))}; to ready, paused ${ms(readyIn)}; in sync within 0.1 s ${ms(back)} after a seek while playing, ${ms(inRoom)} after play in a room`);
+  show(`real film: play cost ${i.playCost.toFixed(0)}, after a seek ${i.freshCost.toFixed(0)}, going on after one ${i.resumeCost.toFixed(0)}, seek cost ${i.seekCost.toFixed(0)} ms; audio decoded ${decoded} bytes`);
   assert.ok(s.worst <= 0.1, `${s}`);
   assert.deepEqual(await page.eval('rig.flips'), [], 'never stalled');
+  for (const x of readyIn) assert.ok(x <= 1500, `ready after ${readyIn.map(Math.round)}`);
   for (const x of inRoom) assert.ok(x <= 2000, `in sync after ${inRoom.map(Math.round)}`);
   for (const x of back) assert.ok(x < 5900, `in sync after ${back.map(Math.round)}`);
   assert.equal(i.cannotPlay, false);
