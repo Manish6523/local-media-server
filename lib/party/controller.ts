@@ -63,6 +63,8 @@ const SEEK_COST_MAX = 8000;
 const PLAY_COST_MAX = 400;
 /** A seek that ends further away than this was lost, as when the film reloads. */
 const LANDED = 0.5;
+/** A browser's position runs ahead of its sound and picture at first: what it really cost shows after this long (ms). */
+const SETTLE = 300;
 /** Nothing learned across a longer time without looking. */
 const GAP = 2000;
 /** An early play stays while its moment moves away by no more than this (ms). */
@@ -107,10 +109,16 @@ export class SyncController {
   private rateEnd: unknown = null;
 
   private seek: { to: number; at: number; cost: number; clean: boolean } | null = null;
-  private starting: { at: number; position: number; clean: boolean } | null = null;
+  private starting: { at: number; position: number; clean: boolean; cost: Cost } | null = null;
+  /** Moving again after one of these, on the way to what it cost. */
+  private settling: { cost: Cost; at: number; position: number; until: number } | null = null;
+  /** Sought or loaded since it last played. */
+  private fresh = true;
   private stuck: { what: object | 'stall'; since: number; position: number; buffered: number } | null = null;
   private readonly seekCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
   private readonly playCost = new Cost(Infinity, PLAY_COST_MAX);
+  /** Starting with nothing decoded ahead takes longer than going on from a pause. */
+  private readonly freshCost = new Cost(Infinity, PLAY_COST_MAX);
   private readonly drifting = new DriftJudge();
 
   private playCall: { at: number } | null = null;
@@ -294,7 +302,7 @@ export class SyncController {
     }
     const isMine = trigger !== 'event' || !this.early; // once started, an event does not start it again
     if (isMine && adapter.paused() && next && this.startPlayer(trigger === 'check')) {
-      this.early = { rev: next.rev, cost: this.playCost.value() };
+      this.early = { rev: next.rev, cost: this.startCost() };
     }
     return true;
   }
@@ -330,7 +338,7 @@ export class SyncController {
   /** The picture starts a play cost after play(): time to call it, if the player is where it plays from. */
   private isDue(next: Timeline, target: Target): boolean {
     const { adapter } = this.o;
-    const cost = this.playCost.value();
+    const cost = this.startCost();
     return cost > 0 && target.now >= next.at - cost - EPSILON && this.isLoaded() && !this.seek && !adapter.seeking()
       && !adapter.ended() && Math.abs(this.within(next.position) - adapter.position()) <= PLACE_PLAYING;
   }
@@ -367,7 +375,7 @@ export class SyncController {
     else if (adapter.canChangeRate) {
       if (this.rate !== 1 || verdict === 'small') this.adjustRate(d);
     } else if (verdict === 'small' && this.drifting.mayCorrect(now, false) && !adapter.ended()) {
-      const hold = -d * 1000 - this.playCost.value();
+      const hold = -d * 1000 - this.playCost.value(this.freshCost);
       if (hold > 0) this.startHold(hold);
       else this.jump(target, false); // stopping and starting alone takes longer
     }
@@ -449,7 +457,7 @@ export class SyncController {
     if (this.refusals > PLAY_RETRIES.length && !last) return false;
     const call = { at: mono() };
     this.playCall = call;
-    this.starting = this.seek ? null : { at: call.at, position: adapter.position(), clean: true };
+    this.starting = this.seek ? null : { at: call.at, position: adapter.position(), clean: true, cost: this.fresh ? this.freshCost : this.playCost };
     this.callPlay().then(() => {
       if (this.playCall !== call) return;
       this.playCall = null;
@@ -496,7 +504,8 @@ export class SyncController {
     const { adapter, mono } = this.o;
     const to = this.aim(target);
     const seek = { to, at: mono(), cost: this.cost(target), clean: !adapter.stalled() };
-    this.starting = null;
+    this.starting = this.settling = null;
+    this.fresh = true;
     this.drifting.restart();
     const before = this.seek;
     this.seek = seek;
@@ -512,7 +521,12 @@ export class SyncController {
 
   private cost(target: Target): number {
     if (!target.play) return 0;
-    return this.seekCost.value() + (this.o.adapter.paused() ? this.playCost.value() : 0);
+    return this.seekCost.value() + (this.o.adapter.paused() ? this.freshCost.value() : 0);
+  }
+
+  /** Without an example from a pause it starts at its moment, rather than too early by what a seek costs. */
+  private startCost(): number {
+    return this.fresh ? this.freshCost.value() : this.playCost.value();
   }
 
   // ---- what the player did since
@@ -529,8 +543,10 @@ export class SyncController {
     }
     if (this.seek && isGap) this.seek.clean = false;
     if (this.starting && isGap) this.starting.clean = false;
+    this.observeSettling(now, isGap);
     this.observeSeek(now);
     this.observeStart(now);
+    if (!adapter.paused() && !adapter.seeking() && !this.seek && !this.starting) this.fresh = false;
     this.observeStuck(now);
   }
 
@@ -540,7 +556,8 @@ export class SyncController {
       if (this.media !== null) this.rate = NaN;
       this.media = id;
       this.everLoaded = this.wasLoaded = false;
-      this.seek = this.starting = null;
+      this.seek = this.starting = this.settling = null;
+      this.fresh = true;
       this.placed = null;
       this.clear('rateEnd');
     }
@@ -561,7 +578,9 @@ export class SyncController {
     const ahead = adapter.position() - seek.to;
     const playable = adapter.paused() ? 0 : (now - seek.at) / 1000;
     const isThere = ahead >= -LANDED && ahead <= LANDED + playable;
-    if (isThere && seek.clean) this.seekCost.learn(now - seek.at - (adapter.paused() ? 0 : Math.max(0, ahead) * 1000));
+    if (!isThere || !seek.clean) return;
+    if (adapter.paused()) this.seekCost.learn(now - seek.at);
+    else this.settle({ cost: this.seekCost, at: seek.at, position: seek.to }, now);
   }
 
   private observeStart(now: number): void {
@@ -570,8 +589,25 @@ export class SyncController {
     if (!starting) return;
     if (adapter.stalled()) starting.clean = false;
     const moved = adapter.position() - starting.position;
-    if (moved > 0 && starting.clean) this.playCost.learn(now - starting.at - moved * 1000);
+    if (moved > 0 && starting.clean) this.settle(starting, now);
     if (moved !== 0) this.starting = null;
+  }
+
+  private settle(what: { cost: Cost; at: number; position: number }, now: number): void {
+    const { cost, at, position } = what;
+    this.settling = { cost, at, position, until: now + SETTLE - (this.o.adapter.position() - position) * 1000 };
+    this.observeSettling(now, false);
+  }
+
+  private observeSettling(now: number, isGap: boolean): void {
+    const { adapter } = this.o;
+    const { settling } = this;
+    if (!settling) return;
+    if (isGap || adapter.paused() || adapter.seeking() || adapter.stalled()) this.settling = null;
+    else if (now >= settling.until) {
+      this.settling = null;
+      settling.cost.learn(now - settling.at - (adapter.position() - settling.position) * 1000);
+    }
   }
 
   private observeStuck(now: number): void {
@@ -648,7 +684,7 @@ export class SyncController {
     if (next === null) return;
     const target = this.target();
     const play = target && this.nextPlay(target);
-    const cost = this.playCost.value();
+    const cost = this.startCost();
     if (play && play.at - cost > now) next = Math.min(next, play.at - cost);
     this.timer = this.o.timers.set(() => {
       this.timer = null;

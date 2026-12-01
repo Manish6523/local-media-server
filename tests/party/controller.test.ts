@@ -661,10 +661,97 @@ test('seek cost is learned also when its end is seen late, and not from supersed
   w.send({ position: 1000 });
   await w.advance(400);
   w.send({ position: 2000 });
-  await w.advance(700); // it has played 200 ms by now
+  await w.advance(850); // it has played 350 ms by now
   w.controller.check();
   w.send({ position: 3000 });
   near(w.seeks()[2], 3000.5, 0.005);
+});
+
+/** A player as Chrome is: going on from a pause costs nothing, starting after a seek 100 ms, which its position shows only later. */
+function likeChrome(w: ReturnType<typeof setup>) {
+  const { play, seek, position } = w.player;
+  let isFresh = true;
+  let from: { at: number; position: number } | null = null;
+  w.player.play = () => {
+    w.player.playLatency = isFresh ? 100 : 0;
+    if (w.player.paused()) from = { at: w.clock.time, position: position.call(w.player) };
+    isFresh = false;
+    return play.call(w.player);
+  };
+  w.player.seek = (to) => { isFresh = true; from = null; seek.call(w.player, to); };
+  w.player.position = () => {
+    const p = position.call(w.player);
+    const since = from ? w.clock.time - from.at : Infinity;
+    return since > 0 && since < 120 && !w.player.paused() ? from!.position + since / 1000 : p;
+  };
+  return w;
+}
+
+test('what starting costs is seen once it has settled, and a start after a seek costs something else than one from a pause', async () => {
+  const w = likeChrome(setup({ position: 0, seekCost: 60, checks: true, eventDelay: 5 }));
+  let position = 10;
+  const start = async () => {
+    const before = w.error(); // a pause may be a little off
+    w.send({ playing: true, position, at: w.now()! + 400 });
+    await w.advance(400 + 500);
+    const error = w.error() - before;
+    await w.advance(3000);
+    position = w.target() + 0.2;
+    w.send({ playing: false, position, at: w.now()! + 200 });
+    await w.advance(1500);
+    return error;
+  };
+  const errors: number[] = [];
+  for (const how of ['seek', 'go on', 'go on', 'seek', 'seek', 'go on', 'go on', 'go on', 'go on', 'seek', 'go on']) {
+    if (how === 'seek') {
+      position += 50;
+      w.send({ playing: false, position });
+      await w.advance(1000);
+    }
+    errors.push(await start());
+  }
+  near(errors[0], 0.1, 0.02, 'nothing known');
+  for (const [i, e] of errors.slice(1).entries()) near(e, 0, 0.02, `start ${i + 2}`);
+});
+
+test('a seek while playing is aimed by when the picture ran again, not by when it was there', async () => {
+  const w = await playing({ seekCost: 200 });
+  const { position } = w.player;
+  let at = -Infinity;
+  const seek = w.player.seek.bind(w.player);
+  w.player.seek = (to) => { at = w.clock.time; seek(to); };
+  // Its position is 90 ms ahead of what it shows for a moment after a seek, then falls back.
+  w.player.position = () => position.call(w.player) + (w.clock.time - at >= 200 && w.clock.time - at < 320 ? 0.09 : 0);
+  w.send({ position: 1000 });
+  await w.advance(260);
+  w.controller.check();
+  await w.advance(500);
+  w.controller.check();
+  w.send({ position: 2000 });
+  near(w.seeks().at(-1)!, 2000.2, 0.01);
+});
+
+test('nothing is learned from a start that did not go on as it began', async () => {
+  for (const spoil of [
+    async (w: Awaited<ReturnType<typeof setup>>) => { w.send({ playing: false, position: w.player.position() }); await w.advance(100); },
+    async (w: Awaited<ReturnType<typeof setup>>) => { w.player.stallFor(200); w.controller.check(); await w.advance(250); },
+    async (w: Awaited<ReturnType<typeof setup>>) => { w.player.seekCost = 100; w.player.seek(9.8); w.controller.check(); await w.advance(120); },
+    async (w: Awaited<ReturnType<typeof setup>>) => { w.player.place(w.player.position() - 0.1); await w.advance(2100); }, // not looked at
+  ]) {
+    const w = setup({ position: 10, playLatency: 150 });
+    w.send({ playing: true, position: 10 });
+    await w.advance(160);
+    w.controller.check();
+    await spoil(w);
+    await w.advance(500);
+    w.controller.check();
+    w.send({ playing: false, position: 500 });
+    await w.advance(100);
+    w.player.clear();
+    w.send({ playing: true, position: 500, at: w.now()! + 600 });
+    await w.advance(590);
+    assert.deepEqual(w.player.of('play'), [], 'not early: no cost known');
+  }
 });
 
 test('a seek that also starts the player aims ahead by its play latency', async () => {
