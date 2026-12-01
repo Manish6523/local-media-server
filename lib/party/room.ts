@@ -34,6 +34,8 @@ interface Mark { at: number; run(): void }
 
 const COMMAND_ID_MAX = 100;
 const COMMAND_IDS_KEPT = 200;
+/** A room left alone for longer looks blocked at 1 s; this leaves room for late timers. */
+const SIGN_OF_LIFE = 500;
 const WAITING_FOR_HOST = 'Waiting for the host';
 
 export class PartyRoom {
@@ -230,8 +232,8 @@ export class PartyRoom {
     this.gathering.excuseGap(now - this.settledAt, this.seats.all());
     for (;;) {
       if (this.hasEnded()) return;
-      const mark = this.nextMark(now);
-      if (!mark) break;
+      const mark = this.firstMark();
+      if (!mark || mark.at > now) break;
       this.settledAt = Math.max(this.settledAt, mark.at);
       mark.run();
       if (!this.hasEnded()) this.enforceHost(mark.at);
@@ -240,8 +242,18 @@ export class PartyRoom {
     this.emitMembers();
   }
 
-  /** The earliest mark at or before `now`. At the same moment, the first listed here. */
-  private nextMark(now: number): Mark | null {
+  /**
+   * When to call tick() next, for an exact timer: the earliest moment at which time alone changes or sends
+   * something, or 0.5 s after the last call, so that a room driven by this alone does not look blocked. Later than now right
+   * after tick(). May be a fraction of a ms. Null once ended.
+   */
+  nextMark(): number | null {
+    if (this.hasEnded()) return null;
+    return Math.min(this.firstMark()?.at ?? Infinity, this.lastBroadcast + BROADCAST_INTERVAL, this.settledAt + SIGN_OF_LIFE);
+  }
+
+  /** The earliest mark, passed or to come. At the same moment, the first listed here. */
+  private firstMark(): Mark | null {
     const marks: Mark[] = [];
     const { emptiedAt, unseatedAt } = this.seats;
     if (unseatedAt !== null) marks.push({ at: unseatedAt + SEAT_RELEASE_AFTER, run: () => this.end('empty') });
@@ -249,7 +261,7 @@ export class PartyRoom {
       const limit = this.status === 'waiting' ? SEAT_RELEASE_AFTER : ROOM_LIFETIME;
       marks.push({ at: emptiedAt + limit, run: () => this.end('empty') });
     }
-    const film = applyEnd(this.latest(), now);
+    const film = applyEnd(this.latest(), Infinity); // whenever that is
     if (film) marks.push({ at: film.at, run: () => this.publish(film) });
     const seat = this.seats.nextMark();
     if (seat?.kind === 'release') {
@@ -274,7 +286,7 @@ export class PartyRoom {
     }
     this.addWaitMarks(marks);
     let first: Mark | null = null;
-    for (const m of marks) if (m.at <= now && (!first || m.at < first.at)) first = m;
+    for (const m of marks) if (!first || m.at < first.at) first = m;
     return first;
   }
 
@@ -330,7 +342,7 @@ export class PartyRoom {
     this.settle();
     if (this.status === 'ended') return;
     if (this.checkDuration()) this.settle(); // a shorter film may have ended
-    if (this.deps.now() - this.lastBroadcast >= BROADCAST_INTERVAL) this.broadcast();
+    if (this.deps.now() >= this.lastBroadcast + BROADCAST_INTERVAL) this.broadcast();
   }
 
   /** True when the server may forget the room. */

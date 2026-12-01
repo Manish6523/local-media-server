@@ -1,4 +1,5 @@
-// A room with a fake clock and collected emits. `advance` ticks every 250 ms, as the server does, or every `tick` ms.
+// A room with a fake clock and collected emits. `advance` ticks every 250 ms, as the server does, every `tick` ms,
+// or only when the room asks for it.
 import { PartyRoom } from '../../lib/party/room';
 import { positionAt } from '../../lib/party/timeline';
 import type { Command, PublicMember, Report, Timeline } from '../../lib/party/protocol';
@@ -10,12 +11,13 @@ export const WAITING_TEXT = 'Waiting for the host';
 export interface Emit { at: number; to: string; event: string; data: unknown; json: string }
 export interface Seat { id: string; token: string; socket: string }
 
-export interface WorldOptions { mediaId?: number; startPosition?: number; duration?: number; tick?: number }
+export interface WorldOptions { mediaId?: number; startPosition?: number; duration?: number; tick?: number | 'marks' }
 
 export function world(o: WorldOptions = {}) {
   const mediaId = o.mediaId ?? 7;
   let now = START;
-  const tick = o.tick ?? TICK;
+  const marks = o.tick === 'marks';
+  const tick = o.tick === 'marks' ? Infinity : o.tick ?? TICK;
   let nextTick = START + tick;
   let tokens = 0;
   let sockets = 0;
@@ -36,6 +38,12 @@ export function world(o: WorldOptions = {}) {
     /** Moves time with its ticks, so a tick falls exactly on every multiple. */
     advance(ms: number) {
       const end = now + ms;
+      for (let at = marks ? room.nextMark() : null; at !== null && at <= end; at = room.nextMark()) {
+        now = Math.max(now, at);
+        room.tick();
+        const next = room.nextMark();
+        if (next !== null && next <= now) throw new Error(`a timer would spin: ${next} at ${now}`);
+      }
       while (nextTick <= end) {
         now = nextTick;
         nextTick += tick;

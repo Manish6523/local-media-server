@@ -509,11 +509,34 @@ test('seek during a start wait keeps the start limit and its members', () => {
   w.cmd(host, { type: 'seek', to: 60 });
   assert.equal(w.latest().position, 60);
   assert.deepEqual(waitedFor(w), [host.id, guest.id]);
-  w.live(2750, [[host, {}], [late, slow]]);
-  assert.equal(state(w), WAITING);
+  w.live(4750, [[host, {}], [late, slow]]);
+  assert.equal(state(w), WAITING, 'at least 5 s');
   w.advance(250);
   assert.equal(state(w), PLAYING);
   assert.equal(w.latest().position, 60);
+
+  const early = lobby();
+  early.w.room.start(early.host.id);
+  early.w.live(2000, [[early.host, {}]]);
+  early.w.cmd(early.host, { type: 'seek', to: 60 });
+  early.w.live(12_750, [[early.host, {}]]);
+  assert.equal(state(early.w), WAITING, 'what is left of 15 s, when that is more');
+  early.w.advance(250);
+  assert.equal(state(early.w), PLAYING);
+});
+
+test('a seek at 14.9 s of a start wait: nobody is marked if all are ready within 5 s', () => {
+  const { w, host, guest } = lobby();
+  w.room.start(host.id);
+  w.live(14_750, [[host, unloaded], [guest, unloaded]]);
+  w.advance(150);
+  w.cmd(host, { type: 'seek', to: 60 });
+  w.live(4750, [[host, slow], [guest, unloaded]]);
+  assert.deepEqual(waitedFor(w), [host.id, guest.id]);
+  w.ready(host, guest);
+  assert.equal(state(w), PLAYING);
+  assert.equal(w.latest().position, 60);
+  assert.deepEqual([status(w, host), status(w, guest)], ['insync', 'insync']);
 });
 
 test('a 12 s start wait followed by a seek at 20 s still waits for the seek', () => {
@@ -954,6 +977,104 @@ test('off the grid: limits, silence and expiry count from their own moments', ()
   assert.equal(q.w.latest().at, heard + 3000 + LEAD_MIN);
 });
 
+// ---- the exact timer
+
+/** Lets time pass only by what the room asks for. */
+const drive = (w: W, ms: number) => {
+  const seen: number[] = [];
+  const end = w.now() + ms;
+  for (let at = w.room.nextMark(); at !== null && at <= end; at = w.room.nextMark()) {
+    assert.ok(at > w.now(), 'later than now');
+    w.skip(at - w.now());
+    w.room.tick();
+    seen.push(at);
+  }
+  w.skip(end - w.now());
+  return seen;
+};
+
+test('nextMark: limits, silence, stalls and expiry are asked for and processed at their moment, with the full lead', () => {
+  const l = lobby({ tick: Infinity });
+  l.w.skip(37);
+  l.w.room.start(l.host.id);
+  const from = l.w.now();
+  assert.ok(drive(l.w, 15_000).includes(from + 15_000));
+  assert.equal(state(l.w), PLAYING);
+  assert.equal(l.w.now(), from + 15_000);
+  assert.equal(l.w.latest().at, l.w.now() + LEAD_MIN);
+
+  const { w, host, guest } = party({ tick: 'marks' });
+  w.skip(33);
+  w.ready(host, guest);
+  w.cmd(host, { type: 'seek', to: 100 });
+  w.ready(host);
+  let t0 = w.now();
+  assert.ok(drive(w, 2900).every((at) => at < t0 + 2900));
+  w.ready(host);
+  assert.ok(drive(w, 100).includes(t0 + 3000), 'silence');
+  assert.equal(w.latest().at, t0 + 3000 + LEAD_MIN);
+
+  drive(w, 2500);
+  w.ready(host);
+  w.report(guest, stalled);
+  t0 = w.now();
+  assert.ok(drive(w, 1000).includes(t0 + 1000), 'stall');
+  assert.equal(state(w), WAITING);
+  for (let i = 0; i < 5; i++) { w.ready(host); w.report(guest, stalled); drive(w, 1000); }
+  assert.equal(status(w, guest), 'catchingUp');
+  t0 = w.now();
+  const asked: number[] = [];
+  for (let i = 0; i < 60; i++) { w.ready(host, guest); asked.push(...drive(w, 1000)); }
+  assert.ok(asked.includes(t0 + 60_000), 'expiry');
+  assert.equal(status(w, guest), 'insync');
+});
+
+test('nextMark: seats, lifetimes, the end of the film, broadcasts; null when ended', () => {
+  const { w, host, guest } = party({ duration: 60, tick: 'marks' });
+  const t = w.latest();
+  assert.ok(drive(w, 61_000).includes(t.at + 60_000), 'end of the film');
+  assert.deepEqual([w.latest().at, w.latest().position], [t.at + 60_000, 60]);
+  w.clear();
+  drive(w, 10_000);
+  assert.equal(w.sent('timeline').length, 5);
+  w.skip(21);
+  w.report(guest);                      // moves the signs of life, not the broadcasts
+  drive(w, 10_000);
+  const sent = w.sent('timeline').map((e) => e.at);
+  assert.ok(sent.every((at, i) => i === 0 || at - sent[i - 1] === 2000), String(sent));
+  w.drop(host);
+  let t0 = w.now();
+  assert.ok(drive(w, 30_000).includes(t0 + 30_000), 'release');
+  assert.deepEqual(w.hosts(), [guest.id]);
+  w.drop(guest);
+  t0 = w.now();
+  assert.ok(drive(w, 10 * MIN).includes(t0 + 10 * MIN), 'lifetime');
+  assert.equal(w.room.status, 'ended');
+  assert.equal(w.room.nextMark(), null);
+});
+
+test('nextMark: an odd duration ends in one step', () => {
+  for (const duration of [59.9997, 60.1 + 0.2, 1 / 3 + 50, 77.77777777777777]) {
+    const { w } = party({ duration, tick: 'marks', startPosition: 0.1 });
+    drive(w, 80_000);
+    assert.equal(w.latest().position, duration);
+    assert.equal(state(w), PAUSED);
+  }
+});
+
+test('nextMark: a healthy server driven by it alone, timers a little late, never looks blocked', () => {
+  const { w, host } = lobby({ tick: Infinity });
+  w.room.start(host.id);
+  const from = w.now();
+  while (state(w) === WAITING) {
+    const at = w.room.nextMark();
+    assert.ok(at !== null && at > w.now());
+    w.skip(at - w.now() + 40);
+    w.room.tick();
+  }
+  assert.equal(w.latest().at, from + 15_000 + LEAD_MIN);
+});
+
 // ---- a blocked server
 
 test('blocked 4 s: nobody becomes silent, nobody is marked, and the limit moves', () => {
@@ -968,13 +1089,35 @@ test('blocked 4 s: nobody becomes silent, nobody is marked, and the limit moves'
   assert.equal(status(w, guest), 'insync');
 });
 
-test('blocked: limits move by the excess over 1 s, once', () => {
+test('blocked: a limit due in its first second marks nobody whose report is queued', () => {
+  const { w, host, guest } = seeking();
+  w.live(4250, [[host, {}], [guest, slow]]);   // the limit is 750 ms into the block
+  w.skip(4000);
+  w.room.tick();
+  assert.deepEqual(waitedFor(w), [guest.id]);
+  w.ready(guest);
+  assert.equal(state(w), PLAYING);
+  assert.equal(status(w, guest), 'insync');
+});
+
+test('blocked: a silence due in its first second skips nobody whose report is queued', () => {
+  const { w, host, guest } = seeking();
+  w.live(2250, [[host, {}]]);                  // the guest would be silent 750 ms into the block
+  w.skip(4000);
+  w.room.tick();
+  assert.deepEqual(waitedFor(w), [guest.id]);
+  w.ready(guest);
+  assert.equal(state(w), PLAYING);
+  assert.equal(status(w, guest), 'insync');
+});
+
+test('blocked: limits move by the whole block but one tick, once', () => {
   const { w, host, guest } = seeking();
   w.live(2000, [[host, {}], [guest, slow]]);
-  w.skip(4000);                       // 3 s in excess: the limit is at 8 s
+  w.skip(4000);                       // 3.75 s of it: the limit is at 8.75 s
   w.report(guest, slow);
   w.report(host);
-  w.live(1750, [[host, {}], [guest, slow]]);
+  w.live(2500, [[host, {}], [guest, slow]]);
   assert.equal(state(w), WAITING);
   w.advance(250);
   assert.equal(state(w), PLAYING);
@@ -1130,7 +1273,7 @@ function chatter(w: W, seats: Seat[], r: () => number, habits: number[]) {
 test('the same events give the same timeline and statuses with ticks every 250 ms and only at events', () => {
   const seen = { gathering: 0, stallish: 0, catchingUp: 0, start: 0 };
   for (let seed = 1; seed <= 150; seed++) {
-    const run = (tick: number) => {
+    const run = (tick: number | 'marks') => {
       const r = random(seed * 31);
       const w = world({ duration: 120, tick });
       w.durations.set(8, 100);
@@ -1153,7 +1296,7 @@ test('the same events give the same timeline and statuses with ticks every 250 m
       return trace;
     };
     const often = run(250);
-    for (const other of [run(Infinity), run(170)]) {
+    for (const other of [run(Infinity), run(170), run('marks')]) {
       other.forEach((o, i) => {
         near(o.t.position, often[i].t.position, 1e-6);
         assert.deepEqual({ ...o, t: { ...o.t, position: 0 } }, { ...often[i], t: { ...often[i].t, position: 0 } }, `seed ${seed} step ${i}`);

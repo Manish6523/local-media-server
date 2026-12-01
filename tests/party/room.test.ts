@@ -1281,7 +1281,7 @@ test('the same events give the same room whether it ticks every 250 ms, every 4 
   for (let seed = 1; seed <= 300; seed++) {
     // A server blocked for seconds excuses members the room waits for, so there everyone is ready at once and
     // no wait lasts. Ticks up to 1 s apart give the same room with the waits as they come.
-    const run = (tick: number, ready: boolean) => {
+    const run = (tick: number | 'marks', ready: boolean) => {
       const r = random(seed);
       const w = world({ duration: 120, tick });
       const seats: Seat[] = [];
@@ -1303,7 +1303,10 @@ test('the same events give the same room whether it ticks every 250 ms, every 4 
     };
     const often = run(250, true);
     const pairs = [[run(4000, true), often], [run(Infinity, true), often]];
-    if (seed % 4 === 1) pairs.push([run(1000, false), run(250, false)]);
+    if (seed % 4 === 1) {
+      const waits = run(250, false);
+      pairs.push([run(1000, false), waits], [run('marks', false), waits]);
+    }
     for (const [other, base] of pairs) {
       other.forEach((o, i) => {
         near(o.position, base[i].position, 0.001);

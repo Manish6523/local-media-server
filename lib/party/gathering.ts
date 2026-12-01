@@ -33,6 +33,8 @@ interface History {
 const RESUME_GRACE = 2000;
 /** Longer with nothing processed: the server was blocked. Never reached by ticks every 250 ms. */
 const BLOCKED_AFTER = 1000;
+/** The part of a block that would have passed anyway. */
+const TICK = 250;
 /** Reported positions are floats. */
 const EPSILON = 1e-6;
 
@@ -49,10 +51,11 @@ export class Gathering {
 
   // ---- the wait
 
-  /** `expected`: who was there at this moment. A seek during a start wait only moves that wait. */
+  /** `expected`: who was there at this moment. A seek during a start wait moves that wait, with at least 5 s left. */
   begin(now: number, rev: number, kind: GatherKind, expected: string[]): void {
     if (this.wait?.kind === 'start' && kind === 'seek') {
       this.wait.rev = rev;
+      this.wait.deadline = Math.max(this.wait.deadline, now + GATHER_LIMIT);
       return;
     }
     this.cancel(now);
@@ -118,7 +121,7 @@ export class Gathering {
     const own = r?.mediaId === t.mediaId ? r : null;
     if (own?.cannotPlay) return false;
     if (this.isExpected(m, now)) return true;
-    return own !== null && own.loaded && now - m.heardAt < SILENT_AFTER;
+    return own !== null && own.loaded && now < m.heardAt + SILENT_AFTER;
   }
 
   // ---- stalls
@@ -224,8 +227,8 @@ export class Gathering {
    * it is not held against them.
    */
   excuseGap(gap: number, members: Member[]): void {
-    const ms = gap - BLOCKED_AFTER;
-    if (ms <= 0) return;
+    if (gap <= BLOCKED_AFTER) return;
+    const ms = gap - TICK;
     if (this.wait) this.wait.deadline += ms;
     for (const [id, at] of this.expected) this.expected.set(id, at + ms);
     for (const m of members) {
