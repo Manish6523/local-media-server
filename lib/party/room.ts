@@ -46,6 +46,8 @@ export class PartyRoom {
   private lastBroadcast: number;
   private lastMembers = '[]';
   private readonly gathering = new Gathering();
+  /** Of the last title change. */
+  private titleRev = 1;
   /** Everything up to here has been applied. */
   private settledAt: number;
 
@@ -327,8 +329,15 @@ export class PartyRoom {
       this.gathering.declineStall(m, at);
       return;
     }
+    const t = this.latest();
+    const stop = this.commandAt(at);
+    const target = positionAt(t, stop); // where everyone else will be, so that they only pause
+    if (t.duration > 0 && target >= t.duration) {
+      m.stallDeclined = true; // the film ends first
+      return;
+    }
     this.gathering.caused(id, at);
-    this.go(applySeek(this.latest(), positionAt(this.latest(), at), this.commandAt(at)), at, 'stall');
+    this.go(applySeek(t, target, stop), at, 'stall');
   }
 
   private pauseEmptied(at: number): void {
@@ -367,8 +376,9 @@ export class PartyRoom {
     const t = this.latest();
     const duration = this.durationOf(t.mediaId);
     if (duration === 0 || duration === t.duration) return false; // a known duration is not forgotten
-    this.gathering.adopt(t.rev + 1); // a wait goes on
-    this.publish({ ...t, rev: t.rev + 1, duration, position: Math.min(t.position, duration) });
+    const position = Math.min(t.position, duration);
+    this.gathering.adopt(t.rev + 1, position !== t.position); // a wait goes on
+    this.publish({ ...t, rev: t.rev + 1, duration, position });
     return true;
   }
 
@@ -384,6 +394,7 @@ export class PartyRoom {
     if (this.status !== 'waiting' || !this.canCommand(memberId)) return false;
     this.status = 'started';
     const now = this.deps.now();
+    this.gathering.expect(now, this.seats.connected().map((m) => m.id));
     this.go(applyPlay(this.latest(), this.commandAt(now)), now, 'start');
     this.settle();
     return true;
@@ -437,13 +448,8 @@ export class PartyRoom {
 
   private changeTitle(mediaId: number, at: number, now: number): void {
     const t = this.latest();
-    if (mediaId !== t.mediaId) {
-      for (const m of this.seats.all()) {
-        m.loaded = false;
-        m.stalledSince = null;
-        m.stallDeclined = false;
-      }
-    }
+    for (const m of this.seats.all()) this.seats.forgetTitle(m);
+    this.titleRev = t.rev + 1;
     // Paused, they are given the same time to load before the next play.
     this.gathering.expect(now, this.seats.connected().map((m) => m.id));
     this.go({ ...t, rev: t.rev + 1, mediaId, position: 0, at, duration: this.durationOf(mediaId) }, now, 'start');
@@ -458,6 +464,7 @@ export class PartyRoom {
     const held: Timeline = { ...next, playing: false, gathering: true };
     const there = this.seats.connected().filter((m) => kind === 'start' || m.loaded || this.gathering.isExpected(m, now));
     this.gathering.begin(now, held.rev, kind, there.map((m) => m.id));
+    this.gathering.allowLoading(now, there);
     if (this.gathering.evaluate(now, this.seats.all(), held) === 'waiting') {
       this.publish(held);
       return;
@@ -500,7 +507,7 @@ export class PartyRoom {
   private take(m: Member, r: Report): void {
     m.report = {
       rev: num(r.rev), mediaId: num(r.mediaId), position: num(r.position), buffered: num(r.buffered),
-      stalled: r.stalled === true, loaded: r.loaded === true, hidden: r.hidden === true, blocked: r.blocked === true,
+      stalled: r.stalled === true, loaded: r.loaded === true && num(r.rev) >= this.titleRev, hidden: r.hidden === true, blocked: r.blocked === true,
       ended: r.ended === true, cannotPlay: r.cannotPlay === true,
       rtt: Number.isFinite(r.rtt) && r.rtt >= 0 ? r.rtt : m.report?.rtt ?? 0,
     };
@@ -509,7 +516,17 @@ export class PartyRoom {
       m.loaded = true;
       this.gathering.hasLoaded(m.id);
     }
-    if (m.report.stalled && !m.report.ended) {
+    this.noteStall(m, m.report);
+  }
+
+  /** Only a member that has played along, and still could, can make the others wait. */
+  private noteStall(m: Member, r: Report): void {
+    const away = r.hidden || r.blocked;
+    const able = r.loaded && !r.cannotPlay;
+    const stalled = r.stalled && !r.ended;
+    if (away) m.playedAlong = false;
+    else if (able && !stalled) m.playedAlong = true;
+    if (able && stalled && m.playedAlong) {
       m.stalledSince ??= m.heardAt;
     } else {
       m.stalledSince = null;

@@ -1203,11 +1203,11 @@ test('lead ignores silent, hidden, blocked, cannotPlay and reconnected members',
   }
   const heard = party();
   heard.w.report(heard.guest, { rtt: 700 });
-  heard.w.skip(3000);
+  heard.w.advance(3000);
   assert.equal(lead(heard), 700);
   const silent = party();
   silent.w.report(silent.guest, { rtt: 700 });
-  silent.w.skip(3001);
+  silent.w.advance(3001);
   assert.equal(lead(silent), LEAD_MIN);
   const back = party();
   back.w.report(back.guest, { rtt: 700 });

@@ -85,6 +85,31 @@ test('start: nobody ready plays at 15 s, whether they report or not, and they ar
   }
 });
 
+test('start: members that loaded in the lobby get 15 s too, also after a seek', () => {
+  for (const seek of [false, true]) {
+    const { w, host, guest } = lobby();
+    w.ready(host, guest);
+    w.room.start(host.id);
+    w.live(2000, [[host, {}], [guest, slow]]);
+    if (seek) w.cmd(host, { type: 'seek', to: 60 });
+    w.live(12_750, [[host, {}], [guest, slow]]);
+    assert.equal(state(w), WAITING);
+    w.advance(250);
+    assert.equal(state(w), PLAYING);
+  }
+});
+
+test('start: readiness from before a seek does not count, not even at the same place', () => {
+  const { w, host, guest } = lobby();
+  w.room.start(host.id);
+  const old = w.latest().rev;
+  w.ready(host);
+  w.cmd(host, { type: 'seek', to: 0 });
+  assert.deepEqual(waitedFor(w), [host.id, guest.id]);
+  w.report(host, { rev: old });
+  assert.deepEqual(waitedFor(w), [host.id, guest.id]);
+});
+
 test('start: someone joining at 2 s is not waited for, loaded or not', () => {
   for (const r of [unloaded, slow]) {
     const { w, host, guest } = lobby();
@@ -230,6 +255,106 @@ test('paused media: the 15 s count from their own moment, and move when the serv
   b.w.skip(3500);
   b.w.room.tick();
   assert.deepEqual(waitedFor(b.w), [b.guest.id]);
+});
+
+test('a play or seek while members still load waits for the rest of their 15 s', () => {
+  const ways: [string, (p: { w: W; host: Seat; guest: Seat }) => number][] = [
+    ['next episode after the end, then Play', ({ w, host, guest }) => {
+      w.ready(host, guest);
+      w.cmd(host, { type: 'seek', to: 998 });
+      w.ready(host, guest);
+      w.live(4000, [[host, {}], [guest, {}]]);
+      assert.equal(state(w), PAUSED);
+      w.cmd(host, { type: 'media', mediaId: 9 });
+      const from = w.now();
+      w.live(1000, [[host, {}], [guest, unloaded]]);
+      w.cmd(host, { type: 'play' });
+      return from;
+    }],
+    ['start, pause, play', ({ w, host, guest }) => {
+      const from = w.now();
+      w.live(1000, [[host, {}], [guest, unloaded]]);
+      w.cmd(host, { type: 'pause' });
+      w.advance(500);
+      w.ready(host);
+      w.cmd(host, { type: 'play' });
+      return from;
+    }],
+    ['start, continue, seek', ({ w, host, guest }) => {
+      const from = w.now();
+      w.live(1000, [[host, {}], [guest, unloaded]]);
+      w.cmd(host, { type: 'continue' });
+      w.cmd(host, { type: 'seek', to: 30 });
+      return from;
+    }],
+  ];
+  for (const [name, act] of ways) {
+    for (const loads of [true, false]) {
+      const p = lobby({ tick: 'marks' });
+      p.w.room.start(p.host.id);
+      const { w, host, guest } = p;
+      const from = act(p);
+      w.ready(host);
+      assert.equal(state(w), WAITING, name);
+      while (w.now() < from + 14_500) { w.advance(250); w.ready(host); w.report(guest, unloaded); }
+      assert.equal(state(w), WAITING, name);
+      if (loads) w.ready(guest);
+      else w.advance(from + 15_000 - w.now());
+      assert.equal(state(w), PLAYING, name);
+      w.ready(host, guest);
+      assert.deepEqual([status(w, host), status(w, guest)], ['insync', 'insync'], name);
+    }
+  }
+});
+
+test('a seek without anyone loading keeps 5 s right after a start; nobody loading no longer extends it', () => {
+  const { w, host, guest } = party();
+  w.join('New');
+  w.cmd(host, { type: 'seek', to: 100 });
+  w.live(4750, [[host, {}], [guest, slow]]);
+  assert.equal(state(w), WAITING);
+  w.advance(250);
+  assert.equal(state(w), PLAYING);
+});
+
+test('a seek after a start is not extended for a member that had loaded in the lobby', () => {
+  const { w, host, guest } = lobby();
+  w.ready(host, guest);
+  w.room.start(host.id);
+  w.cmd(host, { type: 'continue' });
+  w.cmd(host, { type: 'seek', to: 100 });
+  w.live(4750, [[host, slow]]);
+  assert.equal(state(w), WAITING);
+  w.advance(250);
+  assert.equal(state(w), PLAYING);
+});
+
+test('A to B to A: loaded counts only from reports at or after the change', () => {
+  const { w, host, guest } = settled();
+  const old = w.latest().rev;
+  w.cmd(host, { type: 'media', mediaId: 9 });
+  w.cmd(host, { type: 'media', mediaId: 7 });
+  w.report(guest, { rev: old, position: 5 });
+  assert.equal(status(w, guest), 'loading');
+  w.report(guest, unloaded);
+  w.ready(host);
+  assert.deepEqual(waitedFor(w), [guest.id]);
+  w.report(guest, { rev: w.latest().rev });
+  assert.equal(state(w), PLAYING);
+  assert.equal(status(w, guest), 'insync');
+
+  const c = settled();
+  c.w.report(c.guest, { cannotPlay: true });
+  c.w.cmd(c.host, { type: 'media', mediaId: 9 });
+  c.w.cmd(c.host, { type: 'media', mediaId: 7 });
+  assert.equal(status(c.w, c.guest), 'loading');
+  assert.deepEqual(waitedFor(c.w), [c.host.id, c.guest.id]);
+
+  const b = settled();              // what it said of A before does not count either
+  b.w.cmd(b.host, { type: 'media', mediaId: 9 });
+  b.w.cmd(b.host, { type: 'media', mediaId: 7 });
+  assert.equal(status(b.w, b.guest), 'loading');
+  assert.deepEqual(waitedFor(b.w), [b.host.id, b.guest.id]);
 });
 
 test('media: a member known to be hidden or blocked is not waited for; cannotPlay was about the old title', () => {
@@ -577,7 +702,7 @@ test('continue ends the wait, marks nobody, and is nothing without a wait', () =
   assert.equal(w.latest().rev, rev);
 });
 
-test('a duration learned while waiting is adopted: target, kind and limit stay, old reports do not count', () => {
+test('a duration learned while waiting is adopted: target, kind and limit stay, and whoever was ready', () => {
   const p = party({ duration: 0 });
   const { w, host, guest } = p;
   w.cmd(host, { type: 'seek', to: 100 });
@@ -590,19 +715,35 @@ test('a duration learned while waiting is adopted: target, kind and limit stay, 
   assert.equal(state(w), WAITING);
   assert.deepEqual([w.latest().rev, w.latest().duration, w.latest().position, w.latest().at],
     [before.rev + 1, 5000, 100, before.at]);
-  w.report(guest, { rev: before.rev });
-  assert.deepEqual(waitedFor(w), [host.id, guest.id]);
+  assert.deepEqual(waitedFor(w), [guest.id]);
+  w.report(guest, { rev: before.rev - 1 });
+  assert.deepEqual(waitedFor(w), [guest.id]);
+  w.report(guest, slow);
   w.ready(host);
   w.advance(2500);
   assert.equal(state(w), WAITING);
   w.advance(250);
   assert.equal(state(w), PLAYING);
 
-  const q = party({ duration: 0 });    // a target beyond the end moves to it
+  const l = party({ duration: 0 });    // a report of the rev before counts when it comes later, too
+  l.w.cmd(l.host, { type: 'seek', to: 100 });
+  l.w.ready(l.host);
+  l.w.live(4750, [[l.host, {}], [l.guest, slow]]);
+  l.w.ready(l.host);
+  l.w.durations.set(7, 5000);
+  l.w.room.tick();
+  l.w.report(l.guest, { rev: l.w.latest().rev - 1 });
+  assert.equal(state(l.w), PLAYING);
+  assert.equal(status(l.w, l.host), 'insync');
+
+  const q = party({ duration: 0 });    // a target beyond the end moves to it, so nobody is there yet
   q.w.cmd(q.host, { type: 'seek', to: 100 });
+  q.w.report(q.host);
   q.w.durations.set(7, 60);
   q.w.advance(250);
   assert.equal(q.w.latest().position, 60);
+  q.w.report(q.host, { rev: q.w.latest().rev - 1 });
+  assert.deepEqual(waitedFor(q.w), [q.host.id, q.guest.id]);
   q.w.ready(q.host, q.guest);
   assert.equal(state(q.w), PLAYING);
   q.w.advance(500);
@@ -646,9 +787,10 @@ test('everyone gone during a wait: plays on, and pauses at the target after 30 s
 
 // ---- stalls
 
-test('a stall over 1 s makes the room wait at the position of that moment', () => {
+test('a stall over 1 s makes the room wait at the position where everyone stops', () => {
   const { w, host, guest } = settled();
-  const rev = w.latest().rev;
+  const before = w.latest();
+  const rev = before.rev;
   w.report(guest, stalled);
   w.advance(750);
   w.report(guest, stalled);
@@ -658,7 +800,7 @@ test('a stall over 1 s makes the room wait at the position of that moment', () =
   const t = w.latest();
   assert.equal(t.rev, rev + 1);
   assert.equal(t.at, w.now() + LEAD_MIN);
-  assert.ok(t.position > 4.8 && t.position < 4.9, String(t.position));
+  near(t.position, positionAt(before, t.at), 1e-9);
   w.ready(host);
   assert.deepEqual(waitedFor(w), [guest.id]);
   w.ready(guest);
@@ -666,12 +808,101 @@ test('a stall over 1 s makes the room wait at the position of that moment', () =
   assert.equal(w.latest().position, t.position);
 });
 
-test('stall target is the exact position at the moment', () => {
-  const { w, guest } = settled();
+test('a stall wait does not rewind healthy devices, however long the lead', () => {
+  const { w, host, guest } = settled();
   const before = w.latest();
+  w.report(host, { rtt: 900 });
   w.report(guest, stalled);
   w.advance(1000);
-  near(w.latest().position, positionAt(before, w.now()), 1e-9);
+  assert.equal(state(w), WAITING);
+  assert.equal(w.latest().at, w.now() + 900);
+  near(w.latest().position, positionAt(before, w.now() + 900), 1e-9);
+});
+
+test('a film that ends before a stall wait would take effect just ends', () => {
+  for (const [left, waits] of [[1.1, false], [1.2, true]] as const) {
+    const { w, host, guest } = party({ duration: 100 });
+    w.cmd(host, { type: 'seek', to: 90 });
+    w.ready(host, guest);
+    const end = w.latest().at + 10_000;
+    while (w.now() < end - left * 1000 - 250) { w.advance(250); w.ready(host, guest); }
+    w.advance(end - left * 1000 - w.now());
+    w.report(guest, stalled);
+    w.advance(1000);
+    w.room.tick();
+    assert.equal(state(w), waits ? WAITING : PLAYING, String(left));
+    if (waits) continue;
+    w.advance(250);
+    assert.equal(state(w), PAUSED);
+    assert.deepEqual([w.latest().position, w.latest().at], [100, end]);
+    assert.equal(status(w, guest), 'insync');
+  }
+});
+
+// Nobody who has not played along makes the others wait.
+
+/** Reports `r` for 12 s: the room plays on throughout. Then `who` plays along, stalls again, and is waited for. */
+function freezesNobody(w: W, host: Seat, who: Seat, r: Partial<Report>, others: Seat[] = []) {
+  const rev = w.latest().rev;
+  const rest = [host, ...others].map((s) => [s, {}] as [Seat, Partial<Report>]);
+  for (let i = 0; i < 12; i++) {
+    w.live(1000, [...rest, [who, r]]);
+    assert.equal(w.latest().rev, rev, `${i} s`);
+  }
+  assert.equal(state(w), PLAYING);
+  assert.notEqual(status(w, who), 'catchingUp');
+  w.live(1000, [...rest, [who, {}]]);
+  w.live(1000, [...rest, [who, stalled]]);
+  assert.equal(state(w), WAITING, 'it has played along');
+}
+
+test('a new joiner that loads and stalls freezes nobody', () => {
+  const { w, host, guest } = settled();
+  const c = w.join('C');
+  w.report(c, unloaded);
+  freezesNobody(w, host, c, stalled, [guest]);
+});
+
+test('a refreshed member that stalls freezes nobody', () => {
+  const { w, host, guest } = settled();
+  w.back(guest);
+  w.report(guest, unloaded);
+  freezesNobody(w, host, guest, stalled);
+});
+
+test('a member that stalled while hidden or blocked freezes nobody when that ends', () => {
+  for (const flag of ['hidden', 'blocked']) {
+    const { w, host, guest } = settled();
+    w.live(10_000, [[host, {}], [guest, { ...stalled, [flag]: true }]]);
+    freezesNobody(w, host, guest, stalled);
+  }
+});
+
+test('a member that stalled while it could not play or was not loaded counts from when that ends', () => {
+  for (const r of [{ cannotPlay: true }, { loaded: false }]) {
+    const { w, host, guest } = settled();
+    w.live(5000, [[host, {}], [guest, { ...stalled, ...r }]]);
+    w.report(guest, stalled);
+    w.advance(750);
+    assert.equal(state(w), PLAYING);
+    w.advance(250);
+    assert.equal(state(w), WAITING);
+  }
+});
+
+test('a never-loaded member freezes nobody after Continue, or when it unhides while loading', () => {
+  const a = lobby();
+  a.w.report(a.host);
+  a.w.room.start(a.host.id);
+  a.w.live(1000, [[a.host, {}], [a.guest, { ...unloaded, ...stalled }]]);
+  a.w.cmd(a.host, { type: 'continue' });
+  freezesNobody(a.w, a.host, a.guest, { ...unloaded, ...stalled });
+  const b = lobby();
+  b.w.report(b.host);
+  b.w.report(b.guest, { ...unloaded, hidden: true });
+  b.w.room.start(b.host.id);
+  b.w.live(5000, [[b.host, {}], [b.guest, { ...unloaded, hidden: true }]]);
+  freezesNobody(b.w, b.host, b.guest, { ...unloaded, ...stalled });
 });
 
 test('a stall shorter than 1 s, of an inactive member, or in a paused room makes nobody wait', () => {
@@ -707,6 +938,10 @@ test('a stall of the old title or the old page does not count for the new one', 
     else w.cmd(host, { type: 'media', mediaId: 8 });
     w.cmd(host, { type: 'continue' });
     w.live(4000, [[host, {}]]);
+    w.report(guest, stalled);
+    w.live(4000, [[host, {}], [guest, stalled]]);
+    assert.equal(state(w), PLAYING, how);
+    w.live(1000, [[host, {}], [guest, {}]]);
     w.report(guest, stalled);
     w.advance(750);
     assert.equal(state(w), PLAYING, how);
@@ -1166,6 +1401,19 @@ test('blocked: one stalled report before the block is not a stall of 1 s', () =>
   assert.equal(state(w), WAITING, 'a real one is waited for 1 s of ticks in all');
 });
 
+test('blocked: the first queued command keeps the lead of the slowest member', () => {
+  const { w, host, guest } = party();
+  w.report(guest, { rtt: 700 });
+  w.skip(6000);
+  w.cmd(host, { type: 'pause' });
+  assert.equal(w.latest().at, w.now() + 700);
+  const idle = party();
+  idle.w.report(idle.guest, { rtt: 700 });
+  idle.w.advance(6000);
+  idle.w.cmd(idle.host, { type: 'pause' });
+  assert.equal(idle.w.latest().at, idle.w.now() + LEAD_MIN);
+});
+
 test('blocked: seat and role marks do not move', () => {
   const { w, host, guest } = party();
   w.drop(host);
@@ -1261,12 +1509,15 @@ function randomAct(w: W, seats: Seat[], r: () => number): Act {
 }
 
 /** Every seat with its habit reports; some keep silent. */
-function chatter(w: W, seats: Seat[], r: () => number, habits: number[]) {
+function chatter(w: W, seats: Seat[], r: () => number, habits: number[], said: (s: Seat, what: Partial<Report>) => void = () => {}) {
   seats.forEach((s, i) => {
     if (habits[i] === undefined || r() < 0.06) habits[i] = r();
     const say = r();
     const what = randomReport(r, habits[i]);
-    if (say < 0.6) w.report(s, what);
+    if (say < 0.6) {
+      w.report(s, what);
+      said(s, what);
+    }
   });
 }
 
@@ -1312,13 +1563,25 @@ test('the same events give the same timeline and statuses with ticks every 250 m
 test('fuzz: rev, position, gather limits, one host, intent', () => {
   let gathers = 0;
   let longStarts = 0;
+  let stallWaits = 0;
+  /** What a member said of itself, kept apart from the room: who may make it wait. */
+  interface Seen { along: boolean; since: number | null }
   for (let seed = 1; seed <= 50; seed++) {
     const r = random(seed * 104_729);
     const make = () => {
       const w = world({ duration: seed % 3 ? 3000 : 0 });
       const seats = [w.join('A'), w.join('B')];
       w.room.start(seats[0].id);
-      return { w, seats, habits: [] as number[], intent: true, rev: w.latest().rev, wait: null as null | { from: number; limit: number; rev: number } };
+      const seen = new Map<string, Seen>();
+      const inside = (w.room as unknown as { gathering: { caused(id: string, now: number): void } }).gathering;
+      const caused = inside.caused.bind(inside);
+      inside.caused = (id, at) => {
+        const s = seen.get(id);
+        assert.ok(s?.along && s.since !== null && at - s.since >= 1000, `seed ${seed}: ${id} ${JSON.stringify(s)} at ${at}`);
+        stallWaits++;
+        caused(id, at);
+      };
+      return { w, seats, seen, titleAt: w.now(), titleRev: 1, habits: [] as number[], intent: true, rev: w.latest().rev, wait: null as null | { from: number; limit: number; rev: number } };
     };
     let g = make();
     g.wait = { from: g.w.now(), limit: 15_250, rev: g.rev };
@@ -1330,6 +1593,7 @@ test('fuzz: rev, position, gather limits, one host, intent', () => {
         assert.ok(Number.isFinite(t.position) && t.position >= 0 && (t.duration <= 0 || t.position <= t.duration), where);
         assert.ok(Number.isFinite(t.at), where);
         assert.ok(!t.gathering || (!t.playing && t.intent), where);
+        if (a.ok && (a.type === 'start' || a.type === 'media')) g.titleAt = e.at;
         if (t.rev === g.rev) continue;
         if (t.intent && !g.intent) assert.ok((a.type === 'play' || a.type === 'start') && a.ok, where);
         if (!t.intent && g.intent) {
@@ -1344,8 +1608,8 @@ test('fuzz: rev, position, gather limits, one host, intent', () => {
         g.wait = null;
         if (t.gathering) {
           gathers++;
-          const startish = a.type === 'start' || a.type === 'media' || (old?.limit === 15_250 && (a.type === 'seek' || a.type === 'none'));
-          g.wait = { from: e.at, limit: startish ? 15_250 : 5250, rev: t.rev };
+          const startish = a.type === 'start' || a.type === 'media' || (!!old && old.limit > 5250 && (a.type === 'seek' || a.type === 'none'));
+          g.wait = { from: e.at, limit: startish ? 15_250 : Math.max(5250, g.titleAt + 15_250 - e.at), rev: t.rev };
         } else if (old && e.at - old.from > 5250) longStarts++;
       }
       if (a.ok && a.type === 'play') assert.equal(g.intent, true, where);
@@ -1370,11 +1634,28 @@ test('fuzz: rev, position, gather limits, one host, intent', () => {
       g.w.advance(Math.floor(r() * (r() < 0.02 ? 40_000 : 600)));
       check({ type: 'none' }, before, where);
       before = hostHere();
-      check(randomAct(g.w, g.seats, r), before, where);
+      const act = randomAct(g.w, g.seats, r);
+      if (act.type === 'back' && act.who) g.seen.delete(act.who.id);
+      if (act.type === 'media' && act.ok) {
+        g.seen.clear();
+        g.titleRev = g.w.latest().rev;
+      }
+      check(act, before, where);
       before = hostHere();
-      chatter(g.w, g.seats, r, g.habits);
+      chatter(g.w, g.seats, r, g.habits, (s, what) => {
+        const t = g.w.latest();
+        if ((what.mediaId ?? t.mediaId) !== t.mediaId) return;
+        const is = g.seen.get(s.id) ?? { along: false, since: null };
+        const gone = !!(what.hidden || what.blocked);
+        const loaded = what.loaded !== false && (what.rev ?? t.rev) >= g.titleRev;
+        const good = loaded && !gone && !what.cannotPlay;
+        const stuck = !!what.stalled && !what.ended;
+        is.along = !gone && (is.along || (good && !stuck));
+        is.since = good && stuck && is.along ? is.since ?? g.w.now() : null;
+        g.seen.set(s.id, is);
+      });
       check({ type: 'none' }, before, where);
     }
   }
-  assert.ok(gathers > 2000 && longStarts > 20, `${gathers} ${longStarts}`);
+  assert.ok(gathers > 2000 && longStarts > 20 && stallWaits > 200, `${gathers} ${longStarts} ${stallWaits}`);
 });

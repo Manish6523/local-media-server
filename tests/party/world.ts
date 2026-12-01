@@ -77,8 +77,8 @@ export function world(o: WorldOptions = {}) {
     },
     /** Each is at the target with everything it needs. */
     ready(...seats: Seat[]) { for (const s of seats) w.report(s); },
-    /** Each is ready again, with what it last said of itself. */
-    readyAgain(seats: Seat[]) { for (const s of seats) w.report(s, said.get(s.id)); },
+    /** Each is ready again, hidden or not as it last said, with a short round trip so that a block cannot change the lead. */
+    readyAgain(seats: Seat[]) { for (const s of seats) w.report(s, { ...said.get(s.id), rtt: 20 }); },
     /**
      * Time passes in ticks while members report every second, first at once. A `null` says nothing, a function
      * is asked at each report. They stay in step with the ticks, so a step never blocks the server.

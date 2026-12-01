@@ -10,6 +10,8 @@ export type GatherKind = 'start' | 'seek' | 'play' | 'stall';
 
 interface Wait {
   kind: GatherKind;
+  /** Reports for these revs count: several when the target stayed while something else changed. */
+  firstRev: number;
   rev: number;
   from: number;
   deadline: number;
@@ -54,15 +56,14 @@ export class Gathering {
   /** `expected`: who was there at this moment. A seek during a start wait moves that wait, with at least 5 s left. */
   begin(now: number, rev: number, kind: GatherKind, expected: string[]): void {
     if (this.wait?.kind === 'start' && kind === 'seek') {
-      this.wait.rev = rev;
+      this.adopt(rev, true);
       this.wait.deadline = Math.max(this.wait.deadline, now + GATHER_LIMIT);
       return;
     }
     this.cancel(now);
-    if (kind === 'start') this.expect(now, expected);
     const limit = kind === 'start' ? LOAD_LIMIT : kind === 'stall' ? Math.min(GATHER_LIMIT, this.stallBudget(now)) : GATHER_LIMIT;
     this.wait = {
-      kind, rev, from: now, deadline: now + limit, present: new Set(expected),
+      kind, firstRev: rev, rev, from: now, deadline: now + limit, present: new Set(expected),
       marks: kind !== 'stall' || limit >= GATHER_LIMIT,
     };
   }
@@ -84,9 +85,22 @@ export class Gathering {
     this.expected.delete(id);
   }
 
-  /** The same wait under a new rev: only reports for that rev count from here. */
-  adopt(rev: number): void {
-    if (this.wait) this.wait.rev = rev;
+  /** The same wait under a new rev. Whoever was ready stays so, unless the target moved. */
+  adopt(rev: number, moved: boolean): void {
+    if (!this.wait) return;
+    this.wait.rev = rev;
+    if (moved) this.wait.firstRev = rev;
+  }
+
+  /** A seek or play while members still load leaves them the rest of their time. */
+  allowLoading(now: number, members: Member[]): void {
+    const { wait } = this;
+    if (!wait || wait.kind === 'stall') return;
+    for (const m of members) {
+      if (wait.present.has(m.id) && this.isExpected(m, now)) {
+        wait.deadline = Math.max(wait.deadline, this.expected.get(m.id) ?? 0);
+      }
+    }
   }
 
   cancel(now: number): void {
@@ -99,7 +113,7 @@ export class Gathering {
   }
 
   isWaitingFor(m: Member, now: number, t: Timeline): boolean {
-    return this.wait !== null && this.wait.present.has(m.id) && this.isActive(m, now, t) && !isReady(m, t, this.wait.rev);
+    return this.wait !== null && this.wait.present.has(m.id) && this.isActive(m, now, t) && !isReady(m, t, this.wait.firstRev, this.wait.rev);
   }
 
   /** The limit has passed: whoever is still missing is not waited for any more. */
@@ -110,7 +124,7 @@ export class Gathering {
 
   /** Play from a pause waits only if somebody is not where it will play from. */
   mustWaitToPlay(now: number, members: Member[], paused: Timeline, position: number): boolean {
-    return members.some((m) => this.isActive(m, now, paused) && !isReady(m, { ...paused, position }, paused.rev));
+    return members.some((m) => this.isActive(m, now, paused) && !isReady(m, { ...paused, position }, paused.rev, paused.rev));
   }
 
   /** Someone whose readiness matters. Loading and silence are excused while expected. */
@@ -233,6 +247,7 @@ export class Gathering {
     for (const [id, at] of this.expected) this.expected.set(id, at + ms);
     for (const m of members) {
       m.heardAt += ms;
+      m.reportAt += ms;
       if (m.stalledSince !== null) m.stalledSince += gap; // all of it: half a second stalled is not a second
     }
   }
@@ -252,10 +267,10 @@ export class Gathering {
   }
 }
 
-/** Has what it takes to play on from the position of `t`, and says so for exactly this rev. */
-function isReady(m: Member, t: Timeline, rev: number): boolean {
+/** Has what it takes to play on from the position of `t`, and says so for one of these revs. */
+function isReady(m: Member, t: Timeline, firstRev: number, rev: number): boolean {
   const r = m.report;
-  if (!r || r.rev !== rev || r.mediaId !== t.mediaId || !r.loaded) return false;
+  if (!r || r.rev < firstRev || r.rev > rev || r.mediaId !== t.mediaId || !r.loaded) return false;
   // Its film may be a little shorter. Past the target it still has to come back.
   if (r.ended) return r.position - t.position <= READY_TOLERANCE + EPSILON;
   const nearEnd = t.duration > 0 && t.position >= t.duration - READY_BUFFER;

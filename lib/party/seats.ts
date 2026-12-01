@@ -15,12 +15,15 @@ export interface Member {
   presentSince: number;
   /** Last report of this connection. */
   report: Report | null;
+  /** Moved on when the server was blocked, like heardAt. */
   reportAt: number;
   /** Last sign of life of this connection, moved on when the server was blocked. */
   heardAt: number;
   /** Has loaded the current title on this connection. */
   loaded: boolean;
-  /** When the first of the latest run of stalled reports came. */
+  /** Has been seen playing the current title without a stall since it arrived, or was last hidden or blocked. */
+  playedAlong: boolean;
+  /** When the first of the latest run of stalled reports came, of someone who had played along. */
   stalledSince: number | null;
   /** This stall was judged, and is not waited for. */
   stallDeclined: boolean;
@@ -50,7 +53,7 @@ export class Seats {
     const m: Member = {
       id: `m${++this.ids}`, token, name: this.freeName(name), home, socketId: null, disconnectedAt: 0,
       released: true, presentSince: 0, report: null, reportAt: 0, heardAt: 0,
-      loaded: false, stalledSince: null, stallDeclined: false, commandIds: new Set(),
+      loaded: false, playedAlong: false, stalledSince: null, stallDeclined: false, commandIds: new Set(),
     };
     this.members.set(token, m);
     this.unseatedAt = null;
@@ -63,10 +66,17 @@ export class Seats {
     m.released = false;
     m.socketId = socketId;
     m.report = null; // a refreshed page has nothing loaded
+    this.forgetTitle(m);
+    this.emptiedAt = null;
+  }
+
+  /** A new title, or a new page: what was seen of the old one says nothing. */
+  forgetTitle(m: Member): void {
+    if (m.report) m.report = { ...m.report, loaded: false, cannotPlay: false, ended: false, stalled: false };
     m.loaded = false;
+    m.playedAlong = false;
     m.stalledSince = null;
     m.stallDeclined = false;
-    this.emptiedAt = null;
   }
 
   vacate(m: Member, now: number): void {
