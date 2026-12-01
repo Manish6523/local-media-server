@@ -1,6 +1,6 @@
 # Watch party: reliable sync design
 
-Status: reviewed, awaiting approval, 2026-12-01. No code has been changed for this.
+Status: approved 2026-12-01 ("it should be reliable"). Section 11 lists changes made after approval, for the owner to check. No code has been changed for this.
 
 **Labels.** *Asked*: the owner said it. *Chosen*: the owner picked it when offered. Everything else is a
 proposal by the author, open to correction.
@@ -327,3 +327,29 @@ tuning within the targets, wording, styling within the existing look, test frame
 
 - Upload speed (assumed 10 Mbps).
 - Which tunnel or proxy provides the public address. Only the guide depends on it.
+
+## 11. Changes after approval
+
+Made after an independent review of the first build plan. Where they differ, these replace the text above.
+
+1. **Start waits (6.4).** At start and at "next episode", members present are waited for up to 15 s while
+   they load (hidden, blocked and disconnected ones are not). Without this, everyone missed the opening.
+2. **Weak members (6.4).** A member who caused one wait is marked catching up on their next stall within
+   60 s, even if the first wait succeeded. The room waits at most 10 s in total in any 60 s.
+3. **Correction (6.3).** PC: speed up to ±5% only below 0.25 s; above that, jump. At 5% a 1 s error takes
+   about 20 s to fix. A member is ready within 0.15 s of the target. A jump is never made into unbuffered
+   video while already stalled, and repeated jumps back off 2, 4, 8, 16 s.
+4. **Exact moments (6.3).** A timer fires at each command's own time; the 250 ms check is only for drift.
+   State changes are reported at once; the 1 s report is a heartbeat.
+5. **Silent drops (6.5).** Members silent for 3 s are not waited for; a client hearing nothing for 5 s
+   treats itself as offline. The defaults would have taken up to 45 s.
+6. **Room lifetime (6.5).** A started room with seats issued is kept 10 minutes with nobody connected, so
+   a router restart does not end the party. A lobby still ends after 30 s.
+7. **Timeline (6.1)** also carries `intent`, so the button is right while the room waits, and the server
+   supplies each title's duration.
+8. **Delay setting (6.3)** shifts the clock a device follows, not the position, so paused frames match.
+9. **Order (7).** Parties use direct play only until preparation (step 4) is done; the old HLS path is
+   not adapted for parties. Nothing merges to `main` before step 4 passes.
+10. **Found, not party work:** in solo HLS playback of MKV files FFmpeg can start one keyframe interval
+    before the position the server reports (measured: asked 21 s, got 14 s), which shifts subtitles and
+    the time shown, and finished HLS files are not purged until restart. Fixed in plan 2.
