@@ -1,15 +1,11 @@
 // VidLock Detail View Controller (Movies & Series)
 class DetailView {
   constructor() {
-    const params = new URLSearchParams(window.location.search);
-    this.mediaId = params.get('id');
-    this.imdbId = params.get('imdb');
-    this.onlineType = params.get('type') || 'movie';
+    this.mediaId = new URLSearchParams(window.location.search).get('id');
 
     this.mediaItem = null;
     this.allMedia = [];
     this.seriesEpisodes = [];
-    this.tvmazeEpisodes = [];
     this.selectedSeason = 1;
     this.config = {
       showPlayOnPc: false,
@@ -24,53 +20,43 @@ class DetailView {
   async init() {
     if (window.lucide) lucide.createIcons();
 
-    const serverLabel = document.getElementById('label-server-ip');
-    if (serverLabel && window.API) {
-      serverLabel.innerText = window.API.serverUrl.replace(/^https?:\/\//, '');
-    }
-
-    if (!this.mediaId && !this.imdbId) {
-      window.location.href = 'index.html';
+    if (!this.mediaId) {
+      window.location.replace('index.html');
       return;
     }
 
     try {
       // Load server config & media library in parallel
-      const [configData, feed] = await Promise.all([
+      const [configData, media] = await Promise.all([
         window.API.getConfig().catch(() => ({})),
-        window.API.getHomeFeed().catch(() => ({ media: [] }))
+        window.API.getMedia()
       ]);
 
       this.config = configData || {};
-      this.allMedia = feed.media || [];
-
-      if (this.imdbId) {
-        // Online Details mode (?imdb=tt...&type=movie|show)
-        const onlineData = await window.API.getOnlineDetails(this.imdbId, this.onlineType);
-        if (onlineData && !onlineData.error) {
-          this.mediaItem = onlineData;
-        }
-      } else {
-        // Local Library mode (?id=...)
-        this.mediaItem = this.allMedia.find(m => String(m.id) === String(this.mediaId));
-      }
+      this.allMedia = media;
+      this.mediaItem = this.allMedia.find(m => String(m.id) === String(this.mediaId));
 
       if (!this.mediaItem) {
         document.getElementById('detail-title').innerText = "Title Not Found";
         return;
       }
 
+      if (this.mediaItem.type === "show") {
+        // A series is favorited when any of its episodes is
+        this.mediaItem = window.UI.groupTitles([this.mediaItem], this.allMedia)[0];
+      }
+
       this.renderHero();
 
-      if (this.mediaItem.type === "show" || (this.imdbId && this.onlineType === "show")) {
-        await this.setupSeriesView();
+      if (this.mediaItem.type === "show") {
+        this.setupSeriesView();
       } else {
         this.setupMovieView();
       }
 
       // Fetch real codec/tier info & setup optional features for local available media
       const targetId = this.getPrimaryPlayableId();
-      if (this.mediaItem.source !== "online" && targetId) {
+      if (targetId) {
         this.loadMediaInfo(targetId);
         this.setupAutoTrailer(targetId);
       }
@@ -82,13 +68,9 @@ class DetailView {
       window.nav.scan();
 
       // Focus primary play button
-      const btnPlay = document.getElementById('detail-btn-play');
-      if (btnPlay) {
-        const idx = window.nav.elements.indexOf(btnPlay);
-        if (idx !== -1) window.nav.focus(idx);
-      }
+      window.nav.focusElement(document.getElementById('detail-btn-play'));
     } catch (err) {
-      console.error("Detail init failed:", err);
+      window.UI.showLoadError(err);
     }
   }
 
@@ -103,7 +85,7 @@ class DetailView {
 
   renderHero() {
     const item = this.mediaItem;
-    const isShow = item.type === "show" || (this.imdbId && this.onlineType === "show");
+    const isShow = item.type === "show";
 
     // Ambient Backdrop
     const bgImg = document.getElementById('detail-bg-img');
@@ -118,9 +100,7 @@ class DetailView {
     // Text & Badges
     document.getElementById('detail-title').innerText = item.title;
     document.getElementById('detail-overview').innerText = item.overview || "High-bitrate cinema streaming directly from your local home network.";
-    document.getElementById('detail-type-badge').innerText = item.source === "online"
-      ? (isShow ? "Online Series" : "Online Stream")
-      : (isShow ? "TV Series" : "4K Ultra HD");
+    document.getElementById('detail-type-badge').innerText = isShow ? "TV Series" : "4K Ultra HD";
     document.getElementById('detail-year-badge').innerText = displayYear || "2024";
     document.getElementById('detail-breadcrumbs').innerText = `${isShow ? "Series" : "Movies"}  ·  ${item.title}`;
 
@@ -174,76 +154,68 @@ class DetailView {
 
     // Primary Play Button Link
     const btnPlay = document.getElementById('detail-btn-play');
-    if (item.source === "online") {
-      btnPlay.href = `player.html?imdb=${encodeURIComponent(item.omdb_id || this.imdbId)}&type=${isShow ? 'show' : 'movie'}&title=${encodeURIComponent(item.title)}`;
-    } else {
-      btnPlay.href = `player.html?id=${item.id}&title=${encodeURIComponent(item.title)}`;
-    }
+    btnPlay.href = `player.html?id=${item.id}&title=${encodeURIComponent(item.title)}`;
 
     if (window.lucide) lucide.createIcons();
 
     // Favorite Button (PUT /api/toggle-favorite)
     const btnFav = document.getElementById('detail-btn-fav');
-    if (item.source === "online") {
-      btnFav.classList.add('hidden');
-    } else {
-      const favText = document.getElementById('detail-fav-text');
+    const favText = document.getElementById('detail-fav-text');
 
-      const updateFavUi = (isFav, animate = false) => {
-        // Re-query SVG after lucide.createIcons() replaced <i> with <svg>
-        const favIcon = document.getElementById('detail-fav-icon');
-        if (isFav) {
-          btnFav.classList.remove('apple-glass');
-          btnFav.style.background = 'rgba(244, 63, 94, 0.24)';
-          btnFav.style.border = '1px solid rgba(251, 113, 133, 0.55)';
-          if (favIcon) {
-            favIcon.style.fill = '#f43f5e';
-            favIcon.style.color = '#f43f5e';
-          }
-          favText.innerText = 'Liked';
-        } else {
-          btnFav.classList.add('apple-glass');
-          btnFav.style.background = '';
-          btnFav.style.border = '';
-          if (favIcon) {
-            favIcon.style.fill = 'none';
-            favIcon.style.color = '#ffffff';
-          }
-          favText.innerText = 'Favorite';
+    const updateFavUi = (isFav, animate = false) => {
+      // Re-query SVG after lucide.createIcons() replaced <i> with <svg>
+      const favIcon = document.getElementById('detail-fav-icon');
+      if (isFav) {
+        btnFav.classList.remove('apple-glass');
+        btnFav.style.background = 'rgba(244, 63, 94, 0.24)';
+        btnFav.style.border = '1px solid rgba(251, 113, 133, 0.55)';
+        if (favIcon) {
+          favIcon.style.fill = '#f43f5e';
+          favIcon.style.color = '#f43f5e';
         }
+        favText.innerText = 'Liked';
+      } else {
+        btnFav.classList.add('apple-glass');
+        btnFav.style.background = '';
+        btnFav.style.border = '';
+        if (favIcon) {
+          favIcon.style.fill = 'none';
+          favIcon.style.color = '#ffffff';
+        }
+        favText.innerText = 'Favorite';
+      }
 
-        if (animate && window.gsap) {
-          if (favIcon) {
-            gsap.fromTo(
-              favIcon,
-              { scale: 0.55, rotation: isFav ? -12 : 0 },
-              { scale: 1, rotation: 0, duration: 0.45, ease: 'back.out(2.8)' }
-            );
-          }
+      if (animate && window.gsap) {
+        if (favIcon) {
           gsap.fromTo(
-            btnFav,
-            { scale: 0.94 },
-            { scale: 1, duration: 0.3, ease: 'power2.out' }
+            favIcon,
+            { scale: 0.55, rotation: isFav ? -12 : 0 },
+            { scale: 1, rotation: 0, duration: 0.45, ease: 'back.out(2.8)' }
           );
         }
-      };
+        gsap.fromTo(
+          btnFav,
+          { scale: 0.94 },
+          { scale: 1, duration: 0.3, ease: 'power2.out' }
+        );
+      }
+    };
 
-      updateFavUi(Boolean(item.is_favorite), false);
+    updateFavUi(Boolean(item.is_favorite), false);
 
-      btnFav.onclick = async () => {
-        const nextState = !Boolean(item.is_favorite);
-        item.is_favorite = nextState ? 1 : 0;
-        updateFavUi(nextState, true);
-        try {
-          await window.API.toggleFavorite(item.id, nextState);
-        } catch (err) {
-          console.error("Failed to toggle favorite:", err);
-          // Revert on failure
-          item.is_favorite = nextState ? 0 : 1;
-          updateFavUi(!nextState, false);
-        }
-      };
-    }
+    btnFav.onclick = async () => {
+      const nextState = !item.is_favorite;
+      item.is_favorite = nextState ? 1 : 0;
+      updateFavUi(nextState, true);
+      try {
+        await window.UI.setFavorite(item, this.allMedia, nextState);
+      } catch (err) {
+        console.error("Failed to toggle favorite:", err);
+        // Revert on failure
+        item.is_favorite = nextState ? 0 : 1;
+        updateFavUi(!nextState, false);
+      }
+    };
   }
 
   // ==========================================
@@ -337,51 +309,19 @@ class DetailView {
   // ==========================================
   // SERIES LOGIC: Seasons Tabs & Episode Cards
   // ==========================================
-  async setupSeriesView() {
+  setupSeriesView() {
     const item = this.mediaItem;
-    const seriesSection = document.getElementById('series-section');
-    seriesSection.classList.remove('hidden');
+    document.getElementById('series-section').classList.remove('hidden');
 
-    const isOnline = item.source === "online" || Boolean(this.imdbId);
-
-    if (isOnline) {
-      // Fetch TVMaze episodes via /api/shows/:imdb/episodes
-      const imdb = item.omdb_id || this.imdbId;
-      try {
-        const epData = await window.API.getShowEpisodes(imdb);
-        this.tvmazeEpisodes = Array.isArray(epData) ? epData : [];
-      } catch {
-        this.tvmazeEpisodes = [];
-      }
-
-      document.getElementById('series-total-count').innerText = `${this.tvmazeEpisodes.length} Episodes Total`;
-      const seasons = [...new Set(this.tvmazeEpisodes.map(e => e.season).filter(Boolean))].sort((a, b) => a - b);
-      this.selectedSeason = seasons[0] || 1;
-
-      if (this.tvmazeEpisodes.length > 0) {
-        const firstEp = this.tvmazeEpisodes[0];
-        const btnPlay = document.getElementById('detail-btn-play');
-        btnPlay.href = `player.html?imdb=${encodeURIComponent(imdb)}&type=show&s=${firstEp.season}&e=${firstEp.number}&title=${encodeURIComponent(item.title)}`;
-        document.getElementById('detail-play-text').innerText = `Watch S${firstEp.season}:E${firstEp.number}`;
-      }
-
-      this.renderSeasonTabs(seasons, true);
-      this.renderEpisodesForSeason(this.selectedSeason, true);
-      return;
-    }
-
-    // Local Series
-    const normTitle = item.title.trim().toLowerCase();
-    this.seriesEpisodes = this.allMedia
-      .filter(m => m.type === "show" && m.title.trim().toLowerCase() === normTitle)
-      .sort((a, b) => (a.season - b.season) || (a.episode_start - b.episode_start));
-
+    this.seriesEpisodes = window.UI.episodesOf(item, this.allMedia);
     document.getElementById('series-total-count').innerText = `${this.seriesEpisodes.length} Episodes Total`;
 
     const seasons = [...new Set(this.seriesEpisodes.map(e => e.season || 1))].sort((a, b) => a - b);
-    this.selectedSeason = seasons.includes(item.season || 1) ? (item.season || 1) : (seasons[0] || 1);
-
     const inProgressEp = this.seriesEpisodes.find(e => (e.watch_progress || 0) > 0 && !e.is_watched && e.available);
+    // Open the season the Play button will start from
+    const wantedSeason = (inProgressEp || item).season || 1;
+    this.selectedSeason = seasons.indexOf(wantedSeason) !== -1 ? wantedSeason : (seasons[0] || 1);
+
     const firstEp = inProgressEp || this.seriesEpisodes.find(e => (e.season || 1) === this.selectedSeason) || this.seriesEpisodes[0];
     if (firstEp) {
       const btnPlay = document.getElementById('detail-btn-play');
@@ -391,11 +331,11 @@ class DetailView {
         : `Play S${firstEp.season || 1}:E${firstEp.episode_start || 1}`;
     }
 
-    this.renderSeasonTabs(seasons, false);
-    this.renderEpisodesForSeason(this.selectedSeason, false);
+    this.renderSeasonTabs(seasons);
+    this.renderEpisodesForSeason(this.selectedSeason);
   }
 
-  renderSeasonTabs(seasons, isOnline) {
+  renderSeasonTabs(seasons) {
     const seasonTabs = document.getElementById('season-tabs-container');
     seasonTabs.innerHTML = '';
 
@@ -413,56 +353,16 @@ class DetailView {
           t.className = 'season-tab focusable px-5 py-2 rounded-full text-xs font-semibold transition-all shrink-0 apple-glass text-white/85 hover:text-white';
         });
         tab.className = 'season-tab focusable px-5 py-2 rounded-full text-xs font-semibold transition-all shrink-0 bg-white text-black shadow-md';
-        this.renderEpisodesForSeason(s, isOnline);
+        this.renderEpisodesForSeason(s);
         window.nav.scan();
       };
       seasonTabs.appendChild(tab);
     });
   }
 
-  renderEpisodesForSeason(seasonNum, isOnline) {
+  renderEpisodesForSeason(seasonNum) {
     const epContainer = document.getElementById('episodes-container');
     epContainer.innerHTML = '';
-
-    if (isOnline) {
-      const imdb = this.mediaItem.omdb_id || this.imdbId;
-      const episodes = this.tvmazeEpisodes
-        .filter(e => e.season === seasonNum)
-        .sort((a, b) => (a.number || 0) - (b.number || 0));
-
-      episodes.forEach(ep => {
-        const card = document.createElement('a');
-        card.href = `player.html?imdb=${encodeURIComponent(imdb)}&type=show&s=${ep.season}&e=${ep.number}&title=${encodeURIComponent(ep.name || this.mediaItem.title)}`;
-        card.className = "focusable group shrink-0 w-72 sm:w-80 flex flex-col rounded-2xl apple-card overflow-hidden transition-all duration-200";
-
-        const thumbSrc = ep.image?.original || ep.image?.medium || (this.mediaItem.backdrop ? window.API.resolveUrl(this.mediaItem.backdrop) : '');
-        const cleanSummary = ep.summary ? ep.summary.replace(/<[^>]*>?/gm, '') : 'Stream this episode online.';
-
-        card.innerHTML = `
-          <div class="relative w-full aspect-video bg-black/30 overflow-hidden">
-            <img src="${thumbSrc}" alt="${ep.name || ''}" class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105">
-            <div class="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent"></div>
-            <div class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/45 backdrop-blur-md text-[11px] font-semibold text-white/95">
-              E${ep.number || 1}
-            </div>
-            <div class="absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full bg-white/25 backdrop-blur-md flex items-center justify-center text-white group-hover:bg-white group-hover:text-black transition-all">
-              <i data-lucide="play" class="w-3.5 h-3.5 fill-current ml-0.5"></i>
-            </div>
-          </div>
-          <div class="p-4 flex flex-col gap-1">
-            <div class="flex items-center justify-between gap-2">
-              <h4 class="font-semibold text-sm text-white truncate">${ep.number}. ${ep.name || `Episode ${ep.number}`}</h4>
-              <span class="text-[11px] font-medium text-white/55 shrink-0">${ep.runtime ? ep.runtime + 'm' : '45m'}</span>
-            </div>
-            <p class="text-xs text-white/65 line-clamp-2 leading-relaxed">${cleanSummary}</p>
-          </div>
-        `;
-        epContainer.appendChild(card);
-      });
-
-      if (window.lucide) lucide.createIcons();
-      return;
-    }
 
     // Local Episodes
     const episodes = this.seriesEpisodes.filter(e => (e.season || 1) === seasonNum);
@@ -491,7 +391,7 @@ class DetailView {
 
       card.innerHTML = `
         <div class="relative w-full aspect-video bg-black/30 overflow-hidden">
-          <img id="ep-thumb-${ep.id}" src="${fallbackBackdrop}" alt="${epTitle}" class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105">
+          <img id="ep-thumb-${ep.id}" src="${window.UI.escape(fallbackBackdrop)}" alt="${window.UI.escape(epTitle)}" class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105">
           <video id="ep-preview-${ep.id}" muted playsinline class="hidden absolute inset-0 w-full h-full object-cover z-10 pointer-events-none opacity-0 transition-opacity duration-300"></video>
           <div class="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent z-20 pointer-events-none"></div>
           
@@ -512,11 +412,11 @@ class DetailView {
 
         <div class="p-4 flex flex-col gap-1">
           <div class="flex items-center justify-between gap-2">
-            <h4 class="font-semibold text-sm text-white truncate">${epTitle}</h4>
-            <span class="text-[11px] font-medium text-white/55 shrink-0">${ep.runtime ? ep.runtime + 'm' : '45m'}</span>
+            <h4 class="font-semibold text-sm text-white truncate">${window.UI.escape(epTitle)}</h4>
+            <span class="text-[11px] font-medium text-white/55 shrink-0">${window.UI.escape(ep.runtime ? ep.runtime + 'm' : '45m')}</span>
           </div>
           <p class="text-xs text-white/65 line-clamp-2 leading-relaxed">
-            ${ep.overview || 'Stream this high-definition episode directly from your local home network.'}
+            ${window.UI.escape(ep.overview || 'Stream this high-definition episode directly from your local home network.')}
           </p>
         </div>
       `;
@@ -653,16 +553,16 @@ class DetailView {
       card.href = `detail.html?id=${m.id}`;
       card.className = "focusable group relative shrink-0 w-44 sm:w-52 aspect-[2/3] rounded-2xl overflow-hidden apple-card transition-all duration-200";
 
-      const posterSrc = m.poster ? window.API.resolveUrl(m.poster) : (m.backdrop ? window.API.resolveUrl(m.backdrop) : '');
+      const posterSrc = window.UI.image(m.poster || m.backdrop);
 
       card.innerHTML = `
-        <img src="${posterSrc}" alt="${m.title}" class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105">
+        <img src="${posterSrc}" alt="${window.UI.escape(m.title)}" class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105">
         <div class="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent"></div>
         <div class="absolute bottom-3.5 left-3.5 right-3.5 flex flex-col gap-0.5">
-          <span class="text-xs font-semibold text-white truncate">${m.title}</span>
+          <span class="text-xs font-semibold text-white truncate">${window.UI.escape(m.title)}</span>
           <div class="flex items-center justify-between text-[11px] font-medium text-white/70">
-            <span>${m.year || '2024'}</span>
-            <span class="text-amber-300 font-semibold">${m.rating ? m.rating.split('/')[0] : '8.5'}★</span>
+            <span>${window.UI.escape(m.year || '2024')}</span>
+            <span class="text-amber-300 font-semibold">${window.UI.escape(m.rating ? String(m.rating).split('/')[0] : '8.5')}★</span>
           </div>
         </div>
       `;

@@ -36,14 +36,18 @@ class PlayerView {
     this.autoNext = localStorage.getItem('vidlock_auto_next') !== 'false';
     this.speeds = [0.75, 1, 1.25, 1.5, 2];
     this.speedIndex = 1;
-    this.hasResumed = false;
     this.activeMenuType = null;
     this.subMenuTab = 'tracks'; // 'tracks' | 'style'
     this.menuAnchorBtn = null;
     this.hlsInstance = null;
+    this.hlsMode = false;
     this.hlsOffsetSec = 0;
     this.totalDurationSec = 0;
     this.forceHls = false;
+    this.pendingSeekSec = null; // Target of a transcode restart that is not playing yet
+    this.seekTimer = null;
+    this.streamGeneration = 0; // Bumped to abandon stream starts that have been superseded
+    this.isLeaving = false;
     this.cueRafId = null;
 
     this.init();
@@ -59,151 +63,164 @@ class PlayerView {
     const video = document.getElementById('tv-video');
     video.muted = false;
     video.volume = 1;
-    document.getElementById('player-title').innerText = decodeURIComponent(this.mediaTitle);
-
-    // Start stream immediately
-    video.src = window.API.getStreamUrl(this.mediaId);
-    video.play().catch(() => {});
+    document.getElementById('player-title').innerText = this.mediaTitle;
 
     this.initControls();
     this.initRemoteHandlers();
     this.triggerOSD();
 
     window.nav.scan();
-    const playPauseBtn = document.getElementById('player-btn-playpause');
-    if (playPauseBtn) {
-      const idx = window.nav.elements.indexOf(playPauseBtn);
-      if (idx !== -1) window.nav.focus(idx);
-    }
+    window.nav.focusElement(document.getElementById('player-btn-playpause'));
 
-    // Load metadata, resume position, codec tier, audio tracks, and subtitles in parallel
     this.applySubtitleStyle();
     this.applyVideoStyle();
-    this.loadMetadataAndNextEp();
-    this.loadMediaTier();
     this.loadAudioAndSubtitles();
+    await this.startPlayback();
   }
 
-  async loadMetadataAndNextEp() {
-    try {
-      const list = await window.API.get(`/api/media?t=${Date.now()}`);
-      if (!Array.isArray(list)) return;
+  /**
+   * Starts the stream once both the saved position and the codec info are known, so the file is
+   * opened a single time: directly, or through HLS when the TV cannot decode it.
+   */
+  async startPlayback() {
+    document.getElementById('player-buffering').classList.remove('hidden');
+    const [list, info] = await Promise.all([
+      window.API.getMedia().catch(() => []),
+      window.API.getMediaInfo(this.mediaId).catch(() => null)
+    ]);
+    if (this.isLeaving) return;
+    this.applyMetadata(list);
 
-      this.mediaItem = list.find(m => String(m.id) === String(this.mediaId));
-      if (!this.mediaItem) return;
+    if (this.mediaItem && !this.mediaItem.available) {
+      document.getElementById('player-buffering').classList.add('hidden');
+      this.showToast('Media file is offline or unavailable');
+      return;
+    }
 
-      document.getElementById('player-title').innerText = this.mediaItem.title;
-      if (this.mediaItem.runtime) {
-        this.totalDurationSec = this.mediaItem.runtime * 60;
-      }
-      const subEl = document.getElementById('player-subtitle');
+    const video = document.getElementById('tv-video');
+    const item = this.mediaItem;
+    const savedPos = item && !item.is_watched && item.watch_progress > 15 ? item.watch_progress : 0;
+    const isNearEnd = duration => duration && savedPos >= duration * 0.92;
+    const announceResume = () => this.showToast(`Resumed from ${this.formatTime(savedPos)}`);
 
-      if (this.mediaItem.type === 'show') {
-        subEl.innerText = `Season ${this.mediaItem.season || 1} · Episode ${this.mediaItem.episode_start || 1}`;
-        this.epMenuSeason = this.mediaItem.season || 1;
-        // Find all episodes & next episode
-        const normTitle = this.mediaItem.title.trim().toLowerCase();
-        const eps = list
-          .filter(m => m.type === 'show' && m.title.trim().toLowerCase() === normTitle && m.available)
-          .sort((a, b) => (a.season - b.season) || (a.episode_start - b.episode_start));
-        this.seriesEpisodes = eps;
+    if (this.applyStreamInfo(info)) {
+      this.forceHls = true;
+      const startAt = savedPos && !isNearEnd(this.totalDurationSec) ? Math.floor(savedPos) : 0;
+      if (startAt) announceResume();
+      await this.startHlsStream(0, startAt, false);
+      return;
+    }
 
-        if (eps.length > 1) {
-          document.getElementById('player-btn-episodes')?.classList.remove('hidden');
-        }
-
-        const curIdx = eps.findIndex(e => String(e.id) === String(this.mediaItem.id));
-        if (curIdx !== -1 && curIdx + 1 < eps.length) {
-          this.nextEpisode = eps[curIdx + 1];
-          const nextUrl = `player.html?id=${this.nextEpisode.id}&title=${encodeURIComponent(this.nextEpisode.filename || this.nextEpisode.title)}`;
-          const nextBtn = document.getElementById('player-btn-next-ep');
-          const nextLabel = document.getElementById('player-next-ep-label');
-          if (nextBtn && nextLabel) {
-            nextLabel.innerText = `Next: S${this.nextEpisode.season || 1}:E${this.nextEpisode.episode_start || 1}`;
-            nextBtn.href = nextUrl;
-            nextBtn.classList.remove('hidden');
-          }
-
-          // Wire Up Next Countdown Card
-          const upPlay = document.getElementById('player-upnext-play');
-          const upTitle = document.getElementById('player-upnext-title');
-          const upMeta = document.getElementById('player-upnext-meta');
-          const upThumb = document.getElementById('player-upnext-thumb');
-          if (upPlay) upPlay.href = nextUrl;
-          if (upTitle) upTitle.innerText = this.nextEpisode.title;
-          if (upMeta) upMeta.innerText = `Season ${this.nextEpisode.season || 1} · Episode ${this.nextEpisode.episode_start || 1}`;
-          if (upThumb) {
-            const fallbackThumb = this.nextEpisode.backdrop
-              ? window.API.resolveUrl(this.nextEpisode.backdrop)
-              : (this.mediaItem.backdrop ? window.API.resolveUrl(this.mediaItem.backdrop) : '');
-            if (fallbackThumb) upThumb.src = fallbackThumb;
-            window.API.getEpisodeThumbnail(this.nextEpisode.id)
-              .then(data => {
-                if (data && data.thumbnail) upThumb.src = window.API.resolveUrl(data.thumbnail);
-              })
-              .catch(() => {});
-          }
-          window.nav.scan();
-        }
-      } else {
-        subEl.innerText = this.mediaItem.year ? `${this.mediaItem.year} · Movie` : 'Movie';
-      }
-
-      if (!this.mediaItem.available) {
-        document.getElementById('player-buffering')?.classList.add('hidden');
-        this.showToast('Media file is offline or unavailable');
-        return;
-      }
-
-      // Auto-resume if partially watched
-      const video = document.getElementById('tv-video');
-      const savedPos = this.mediaItem.watch_progress || 0;
-      if (savedPos > 15 && !this.mediaItem.is_watched && !this.hasResumed) {
-        const applyResume = () => {
-          if (this.hasResumed) return;
-          if (video.duration && savedPos < video.duration * 0.92) {
-            this.hasResumed = true;
-            video.currentTime = savedPos;
-            this.showToast(`Resumed from ${this.formatTime(savedPos)}`);
-          }
-        };
-        if (video.readyState >= 1) {
-          applyResume();
-        } else {
-          video.addEventListener('loadedmetadata', applyResume, { once: true });
-        }
-      }
-    } catch { /* ignore */ }
+    if (savedPos) {
+      video.addEventListener('loadedmetadata', () => {
+        if (this.hlsMode || isNearEnd(video.duration)) return;
+        video.currentTime = savedPos;
+        announceResume();
+      }, { once: true });
+    }
+    video.src = window.API.getStreamUrl(this.mediaId);
+    video.play().catch(() => {});
   }
 
-  async loadMediaTier() {
-    try {
-      const info = await window.API.getMediaInfo(this.mediaId);
-      const badge = document.getElementById('player-tier-badge');
-      if (!info) return;
+  episodeUrl(ep) {
+    return `player.html?id=${ep.id}&title=${encodeURIComponent(ep.filename || ep.title)}`;
+  }
 
-      const audioCodec = (info.audioCodec || '').toLowerCase();
-      const unsupportedAudio = ['eac3', 'ac3', 'dts', 'dts-hd', 'truehd'].includes(audioCodec);
+  applyMetadata(list) {
+    this.mediaItem = list.find(m => String(m.id) === String(this.mediaId)) || null;
+    if (!this.mediaItem) return;
 
-      if (badge) {
-        const tierMap = {
-          direct: 'DIRECT PLAY',
-          remux: 'DIRECT REMUX',
-          transcode: 'TRANSCODE'
-        };
-        badge.innerText = unsupportedAudio ? `HLS (${audioCodec.toUpperCase()}→AAC)` : (tierMap[info.streamingTier] || 'STREAM');
-      }
+    document.getElementById('player-title').innerText = this.mediaItem.title;
+    if (this.mediaItem.runtime) {
+      this.totalDurationSec = this.mediaItem.runtime * 60;
+    }
+    const subEl = document.getElementById('player-subtitle');
 
-      // Direct Play cannot decode EAC3/AC3/DTS/TrueHD in Chromium/webOS — auto-switch to HLS AAC transcode
-      if (unsupportedAudio || info.streamingTier === 'transcode') {
-        this.forceHls = true;
-        if (!this.hlsInstance) {
-          const video = document.getElementById('tv-video');
-          const curPos = Math.floor((video && video.currentTime) ? video.currentTime : (this.mediaItem?.watch_progress || 0));
-          this.startHlsStream(0, curPos, video ? video.paused : false);
-        }
-      }
-    } catch { /* ignore */ }
+    if (this.mediaItem.type !== 'show') {
+      subEl.innerText = this.mediaItem.year ? `${this.mediaItem.year} · Movie` : 'Movie';
+      return;
+    }
+
+    subEl.innerText = `Season ${this.mediaItem.season || 1} · Episode ${this.mediaItem.episode_start || 1}`;
+    this.epMenuSeason = this.mediaItem.season || 1;
+    // Find all episodes & next episode
+    const eps = window.UI.episodesOf(this.mediaItem, list).filter(e => e.available);
+    this.seriesEpisodes = eps;
+
+    if (eps.length > 1) {
+      document.getElementById('player-btn-episodes').classList.remove('hidden');
+    }
+
+    const curIdx = eps.findIndex(e => String(e.id) === String(this.mediaItem.id));
+    if (curIdx === -1 || curIdx + 1 >= eps.length) return;
+
+    this.nextEpisode = eps[curIdx + 1];
+    const linkToNext = link => {
+      link.href = this.episodeUrl(this.nextEpisode);
+      link.onclick = e => {
+        e.preventDefault();
+        this.goToEpisode(this.nextEpisode);
+      };
+    };
+    const nextBtn = document.getElementById('player-btn-next-ep');
+    linkToNext(nextBtn);
+    document.getElementById('player-next-ep-label').innerText = `Next: S${this.nextEpisode.season || 1}:E${this.nextEpisode.episode_start || 1}`;
+    nextBtn.classList.remove('hidden');
+
+    // Wire Up Next Countdown Card
+    linkToNext(document.getElementById('player-upnext-play'));
+    document.getElementById('player-upnext-title').innerText = this.nextEpisode.title;
+    document.getElementById('player-upnext-meta').innerText = `Season ${this.nextEpisode.season || 1} · Episode ${this.nextEpisode.episode_start || 1}`;
+    const upThumb = document.getElementById('player-upnext-thumb');
+    const fallbackThumb = this.nextEpisode.backdrop || this.mediaItem.backdrop;
+    if (fallbackThumb) upThumb.src = window.API.resolveUrl(fallbackThumb);
+    window.API.getEpisodeThumbnail(this.nextEpisode.id)
+      .then(data => {
+        if (data && data.thumbnail) upThumb.src = window.API.resolveUrl(data.thumbnail);
+      })
+      .catch(() => {});
+    window.nav.scan();
+  }
+
+  /** Shows the stream tier badge and returns true when the file has to be played through HLS. */
+  applyStreamInfo(info) {
+    if (!info) return false;
+    const audioCodec = (info.audioCodec || '').toLowerCase();
+    // Direct Play cannot decode EAC3/AC3/DTS/TrueHD in Chromium/webOS
+    const unsupportedAudio = ['eac3', 'ac3', 'dts', 'dts-hd', 'truehd'].indexOf(audioCodec) !== -1;
+
+    const tierMap = {
+      direct: 'DIRECT PLAY',
+      remux: 'DIRECT REMUX',
+      transcode: 'TRANSCODE'
+    };
+    document.getElementById('player-tier-badge').innerText = unsupportedAudio
+      ? `HLS (${audioCodec.toUpperCase()}→AAC)`
+      : (tierMap[info.streamingTier] || 'STREAM');
+
+    return unsupportedAudio || info.streamingTier === 'transcode';
+  }
+
+  /** Saves progress, then moves to another page. */
+  async leave(navigate) {
+    if (this.isLeaving) return;
+    const saved = this.flushProgress();
+    this.isLeaving = true;
+    this.streamGeneration++;
+    clearTimeout(this.seekTimer);
+    document.getElementById('tv-video').pause();
+    // Don't let a slow server trap the viewer in the player
+    await Promise.race([saved, new Promise(resolve => setTimeout(resolve, 1500))]);
+    if (this.hlsInstance) {
+      this.hlsInstance.destroy();
+      this.hlsInstance = null;
+    }
+    navigate();
+  }
+
+  /** Replaces this history entry, so Back always leaves the player rather than the previous episode. */
+  goToEpisode(ep) {
+    this.leave(() => window.location.replace(this.episodeUrl(ep)));
   }
 
   async loadAudioAndSubtitles() {
@@ -242,12 +259,7 @@ class PlayerView {
     const scrubberTrack = document.getElementById('player-scrubber-track');
 
     this.goBackToDetail = () => {
-      this.flushProgress();
-      if (this.hlsInstance) {
-        this.hlsInstance.destroy();
-        this.hlsInstance = null;
-      }
-      window.location.href = `detail.html?id=${encodeURIComponent(this.mediaId)}`;
+      this.leave(() => window.nav.goBack(`detail.html?id=${encodeURIComponent(this.mediaId)}`));
     };
 
     window.onTVBack = () => {
@@ -277,13 +289,13 @@ class PlayerView {
 
     if (btnPlayPause) btnPlayPause.onclick = togglePlay;
     video.onclick = togglePlay;
-    video.onplay = () => { this.syncPlayPauseIcon(); bufferingEl?.classList.add('hidden'); this.startCueLoop(); };
+    video.onplay = () => { this.syncPlayPauseIcon(); bufferingEl.classList.add('hidden'); this.startCueLoop(); };
     video.onpause = () => { this.syncPlayPauseIcon(); this.stopCueLoop(); };
-    video.onwaiting = () => bufferingEl?.classList.remove('hidden');
-    video.onplaying = () => { bufferingEl?.classList.add('hidden'); this.startCueLoop(); };
-    video.onseeked = () => bufferingEl?.classList.add('hidden');
+    video.onwaiting = () => bufferingEl.classList.remove('hidden');
+    video.onplaying = () => { bufferingEl.classList.add('hidden'); this.startCueLoop(); };
+    video.onseeked = () => bufferingEl.classList.add('hidden');
     video.onerror = () => {
-      bufferingEl?.classList.add('hidden');
+      bufferingEl.classList.add('hidden');
       this.showToast('Playback failed (file offline or stream error)');
     };
 
@@ -360,7 +372,7 @@ class PlayerView {
     if (btnUpNextCancel) {
       btnUpNextCancel.onclick = () => {
         this.upNextDismissed = true;
-        document.getElementById('player-upnext-card')?.classList.add('hidden');
+        document.getElementById('player-upnext-card').classList.add('hidden');
         window.nav.scan();
         const playBtn = document.getElementById('player-btn-playpause');
         const idx = playBtn ? window.nav.elements.indexOf(playBtn) : -1;
@@ -370,7 +382,7 @@ class PlayerView {
 
     video.ontimeupdate = () => {
       // For direct play: use video.duration directly
-      if (!this.hlsInstance && video.duration && isFinite(video.duration)) {
+      if (!this.hlsMode && video.duration && isFinite(video.duration)) {
         this.totalDurationSec = video.duration;
       }
       // For HLS: duration may be NaN/Infinity on live window — use seekable range end as fallback
@@ -426,7 +438,7 @@ class PlayerView {
       this.renderActiveSubtitleCue(cur);
 
       const sec = Math.floor(cur);
-      if (sec > 5 && sec - this.lastSavedSec >= 10) {
+      if (!this.isLeaving && this.pendingSeekSec === null && sec > 5 && Math.abs(sec - this.lastSavedSec) >= 10) {
         this.lastSavedSec = sec;
         window.API.saveProgress(this.mediaId, sec, Math.floor(dur));
       }
@@ -434,17 +446,20 @@ class PlayerView {
 
     video.onended = () => {
       this.flushProgress();
-      if (this.nextEpisode && this.autoNext) {
+      if (this.nextEpisode && this.autoNext && !this.upNextDismissed) {
         this.showToast(`Starting ${this.nextEpisode.title} S${this.nextEpisode.season || 1}:E${this.nextEpisode.episode_start || 1}...`);
         setTimeout(() => {
-          window.location.href = `player.html?id=${this.nextEpisode.id}&title=${encodeURIComponent(this.nextEpisode.filename || this.nextEpisode.title)}`;
+          if (!this.upNextDismissed) this.goToEpisode(this.nextEpisode);
         }, 2500);
       } else {
         this.triggerOSD();
       }
     };
 
-    window.addEventListener('beforeunload', () => this.flushProgress());
+    // leave() has already saved; this covers the app being closed or reloaded
+    window.addEventListener('pagehide', () => {
+      if (!this.isLeaving) this.flushProgress(true);
+    });
   }
 
   initRemoteHandlers() {
@@ -477,13 +492,13 @@ class PlayerView {
       // Media Play/Pause hardware key or Spacebar
       if (key === ' ' || keyCode === 179 || keyCode === 415 || keyCode === 19) {
         e.preventDefault();
-        document.getElementById('player-btn-playpause')?.click();
+        document.getElementById('player-btn-playpause').click();
         return;
       }
 
       // Instant D-Pad Seek when OSD is hidden (Left/Right seek without opening full bar)
       // Skip if Up Next card is visible so D-pad can switch between Play Now and Cancel
-      const upNextVisible = !document.getElementById('player-upnext-card')?.classList.contains('hidden');
+      const upNextVisible = !document.getElementById('player-upnext-card').classList.contains('hidden');
       if (!this.osdVisible && !this.activeMenuType && !upNextVisible) {
         if (key === 'ArrowLeft' || keyCode === 37) {
           e.preventDefault();
@@ -523,45 +538,53 @@ class PlayerView {
     }, true);
   }
 
+  /** Playback position in the whole file, or where a pending seek is heading. */
+  currentPosition() {
+    if (this.pendingSeekSec !== null) return this.pendingSeekSec;
+    return this.hlsOffsetSec + document.getElementById('tv-video').currentTime;
+  }
+
   seekBy(deltaSec, openOsd = true) {
     const video = document.getElementById('tv-video');
-    const dur = this.totalDurationSec || (video ? video.duration : 0);
-    if (!video || !dur) return;
-    const cur = this.hlsOffsetSec + video.currentTime;
-    const target = Math.max(0, Math.min(dur, cur + deltaSec));
+    const dur = this.totalDurationSec || video.duration;
+    if (!dur) return;
+    const target = Math.max(0, Math.min(dur, this.currentPosition() + deltaSec));
     this.seekTo(target, deltaSec > 0 ? `+${deltaSec}s` : `${deltaSec}s`, openOsd);
   }
 
-  async seekTo(targetSec, toastText = null, openOsd = true) {
+  seekTo(targetSec, toastText = null, openOsd = true) {
     const video = document.getElementById('tv-video');
-    const dur = this.totalDurationSec || (video ? video.duration : 0);
-    if (!video || !dur) return;
+    const dur = this.totalDurationSec || video.duration;
+    if (!dur) return;
     const clamped = Math.max(0, Math.min(dur, targetSec));
 
-    if (this.hlsInstance) {
-      const rel = clamped - this.hlsOffsetSec;
-      if (rel >= 0 && video.duration && rel <= video.duration) {
-        video.currentTime = rel;
-      } else {
-        // Restart HLS stream at target timestamp — await so hlsOffsetSec is correct before playback
-        const track = this.availableAudioTracks[this.currentAudioIndex];
-        const trackIndex = track ? track.index : 0;
-        await this.startHlsStream(trackIndex, Math.floor(clamped), video.paused);
-      }
-    } else {
+    const rel = clamped - this.hlsOffsetSec;
+    const isBuffered = this.pendingSeekSec === null && rel >= 0 && video.duration && rel <= video.duration;
+    if (!this.hlsMode) {
       video.currentTime = clamped;
+    } else if (isBuffered) {
+      video.currentTime = rel;
+    } else {
+      // Each restart launches a transcode on the server, so wait for repeated presses to settle
+      this.pendingSeekSec = clamped;
+      this.streamGeneration++;
+      clearTimeout(this.seekTimer);
+      this.seekTimer = setTimeout(() => {
+        const track = this.availableAudioTracks[this.currentAudioIndex];
+        this.startHlsStream(track ? track.index : 0, Math.floor(this.pendingSeekSec), video.paused);
+      }, 400);
     }
 
     this.showToast(toastText || `Seek to ${this.formatTime(clamped)}`);
     if (openOsd) this.triggerOSD();
   }
 
-  flushProgress() {
+  flushProgress(keepalive = false) {
     const video = document.getElementById('tv-video');
-    const dur = this.totalDurationSec || (video ? video.duration : 0);
-    const cur = video ? (this.hlsOffsetSec + video.currentTime) : 0;
-    if (!video || !dur || cur < 5) return;
-    window.API.saveProgress(this.mediaId, Math.floor(cur), Math.floor(dur));
+    const dur = this.totalDurationSec || video.duration;
+    const cur = this.currentPosition();
+    if (this.isLeaving || !dur || cur < 5) return Promise.resolve();
+    return window.API.saveProgress(this.mediaId, Math.floor(cur), Math.floor(dur), keepalive);
   }
 
   syncPlayPauseIcon() {
@@ -631,7 +654,7 @@ class PlayerView {
         isActive ? 'bg-white text-black' : 'text-white/90 hover:bg-white/10'
       }`;
       btn.innerHTML = `
-        <span class="truncate pr-2">${label}</span>
+        <span class="truncate pr-2">${window.UI.escape(label)}</span>
         ${isActive ? '<i data-lucide="check" class="w-4 h-4 shrink-0"></i>' : ''}
       `;
       btn.onclick = () => {
@@ -747,8 +770,8 @@ class PlayerView {
             const dlCount = item.downloads >= 1000 ? `${(item.downloads / 1000).toFixed(1)}k` : item.downloads;
             dlBtn.innerHTML = `
               <div class="min-w-0 flex-1">
-                <div class="font-semibold truncate">${item.name || 'Subtitle'}</div>
-                <div class="text-[10px] font-mono text-white/55 uppercase mt-0.5">${item.language || 'en'} · ${dlCount} downloads</div>
+                <div class="font-semibold truncate">${window.UI.escape(item.name || 'Subtitle')}</div>
+                <div class="text-[10px] font-mono text-white/55 uppercase mt-0.5">${window.UI.escape(item.language || 'en')} · ${window.UI.escape(dlCount)} downloads</div>
               </div>
               <i data-lucide="download" class="w-3.5 h-3.5 shrink-0 text-white/75"></i>
             `;
@@ -863,10 +886,7 @@ class PlayerView {
           if (clean.length > 2) epName = `E${ep.episode_start || 1} · ${clean}`;
         }
         addOption(epName, isCurrent, () => {
-          if (!isCurrent) {
-            this.flushProgress();
-            window.location.href = `player.html?id=${ep.id}&title=${encodeURIComponent(ep.filename || ep.title)}`;
-          }
+          if (!isCurrent) this.goToEpisode(ep);
         });
       });
     } else if (type === 'speed') {
@@ -932,7 +952,7 @@ class PlayerView {
     }
     try {
       const data = await window.API.get(`/api/subtitles/search?id=${this.mediaId}`);
-      this.onlineSubResults = Array.isArray(data?.results) ? data.results : [];
+      this.onlineSubResults = data && Array.isArray(data.results) ? data.results : [];
     } catch {
       this.onlineSubResults = [];
     } finally {
@@ -945,6 +965,7 @@ class PlayerView {
 
   async downloadOnlineSubtitle(item) {
     this.showToast('Downloading subtitle...');
+    const previousUrls = this.availableSubtitles.map(s => s.url);
     try {
       const res = await window.API.post('/api/subtitles/download', {
         mediaId: this.mediaId,
@@ -955,8 +976,14 @@ class PlayerView {
       if (res && res.success) {
         const subs = await window.API.getSubtitles(this.mediaId);
         this.availableSubtitles = Array.isArray(subs) ? subs : [];
-        // Select the newly added external subtitle (or last track)
-        const newIdx = Math.max(0, this.availableSubtitles.length - 1);
+        // The list order depends on the server's directory listing, so find the new file by path
+        const savedAs = res.path ? `path=${encodeURIComponent(res.path)}` : null;
+        let newIdx = this.availableSubtitles.findIndex(s => savedAs && s.url.indexOf(savedAs) !== -1);
+        if (newIdx === -1) newIdx = this.availableSubtitles.findIndex(s => previousUrls.indexOf(s.url) === -1);
+        if (newIdx === -1) {
+          this.showToast('Subtitle saved, but not found in the track list');
+          return;
+        }
         await this.selectSubtitleTrack(newIdx);
         this.subMenuTab = 'tracks';
         this.closeTrackMenu();
@@ -979,9 +1006,12 @@ class PlayerView {
 
     const video = document.getElementById('tv-video');
     const bufferingEl = document.getElementById('player-buffering');
-    const savedTime = Math.floor(this.hlsOffsetSec + video.currentTime);
+    const savedTime = Math.floor(this.currentPosition());
     const wasPaused = video.paused;
     if (video.duration && !this.hlsInstance) this.totalDurationSec = video.duration;
+    this.streamGeneration++;
+    clearTimeout(this.seekTimer);
+    this.pendingSeekSec = null;
 
     if (this.hlsInstance) {
       this.hlsInstance.destroy();
@@ -993,6 +1023,7 @@ class PlayerView {
 
     // Track 0 (default) can use Direct Stream only if audio codec is browser-native
     if (idx === 0 && !this.forceHls) {
+      this.hlsMode = false;
       this.hlsOffsetSec = 0;
       video.src = window.API.getStreamUrl(this.mediaId);
       video.addEventListener('loadedmetadata', () => {
@@ -1009,6 +1040,10 @@ class PlayerView {
   async startHlsStream(trackIndex, startSec, wasPaused = false) {
     const video = document.getElementById('tv-video');
     const bufferingEl = document.getElementById('player-buffering');
+    const generation = ++this.streamGeneration;
+    clearTimeout(this.seekTimer);
+    this.hlsMode = true;
+    this.pendingSeekSec = startSec;
 
     if (this.hlsInstance) {
       this.hlsInstance.destroy();
@@ -1033,11 +1068,14 @@ class PlayerView {
       }
       console.log(`[HLS] requestedStart=${startSec} actualStart=${actualStart} drift=${(actualStart - startSec).toFixed(3)}s`);
     } catch (err) {
-      if (err?.name !== 'AbortError') {
+      if (!err || err.name !== 'AbortError') {
         console.warn('[HLS] header pre-fetch failed, using requestedStart', err);
       }
     }
+    // A newer seek, track change or exit happened while the playlist was being prepared
+    if (generation !== this.streamGeneration) return;
     this.hlsOffsetSec = actualStart;
+    this.pendingSeekSec = null;
 
     if (window.Hls && window.Hls.isSupported()) {
       const self = this;
@@ -1046,6 +1084,7 @@ class PlayerView {
         xhrSetup: (xhr, url) => {
           if (url.includes('playlist.m3u8')) {
             xhr.addEventListener('load', () => {
+              if (self.hlsInstance !== hls) return;
               const headerVal = xhr.getResponseHeader('X-HLS-Actual-Start');
               if (headerVal !== null) {
                 const parsed = parseFloat(headerVal);
@@ -1076,7 +1115,7 @@ class PlayerView {
       hls.on(window.Hls.Events.ERROR, (_, data) => {
         if (data.fatal) {
           this.showToast('Stream load failed');
-          bufferingEl?.classList.add('hidden');
+          bufferingEl.classList.add('hidden');
         }
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -1111,9 +1150,7 @@ class PlayerView {
     this.showToast(`Loading subtitles...`);
 
     try {
-      const res = await fetch(window.API.resolveUrl(sub.url), { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const vttText = await res.text();
+      const vttText = await window.API.getText(sub.url);
       this.parsedCues = this.parseVtt(vttText);
       const video = document.getElementById('tv-video');
       if (video) this.renderActiveSubtitleCue(this.hlsOffsetSec + video.currentTime);

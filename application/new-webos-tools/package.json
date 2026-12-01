@@ -1,0 +1,14 @@
+{
+  "name": "vidlock-tv-tools",
+  "private": true,
+  "description": "Build and test tooling for application/new-webos-build. Not packaged into the TV app.",
+  "scripts": {
+    "build:css": "node build-css.mjs",
+    "test": "node --test --test-concurrency=1 \"../tests/new-webos/*.test.mjs\""
+  },
+  "devDependencies": {
+    "acorn": "8.19.0",
+    "lightningcss": "1.33.0",
+    "tailwindcss": "3.4.19"
+  }
+}

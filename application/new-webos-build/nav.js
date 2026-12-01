@@ -12,12 +12,15 @@ class SpatialNav {
     // If a floating menu (e.g. player track/subtitle menu) is open, trap focus inside it
     const openMenu = document.getElementById('player-track-menu');
     const scopeRoot = (openMenu && !openMenu.classList.contains('hidden')) ? openMenu : document;
+    // A load error covers the page: only it and the sidebar can be reached
+    const loadError = document.getElementById('load-error');
 
     // Only scan visible focusables
     this.elements = Array.from(scopeRoot.querySelectorAll('.focusable:not([disabled])'))
       .filter(el => {
         const style = window.getComputedStyle(el);
         const rect = el.getBoundingClientRect();
+        if (loadError && !el.closest('#load-error, #sidebar-nav')) return false;
         return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
       });
 
@@ -32,6 +35,40 @@ class SpatialNav {
       const preferredIdx = defaultContentEl ? this.elements.indexOf(defaultContentEl) : 0;
       this.focus(preferredIdx !== -1 ? preferredIdx : 0);
     }
+  }
+
+  focusElement(el) {
+    const idx = this.elements.indexOf(el);
+    if (idx !== -1) this.focus(idx);
+    return idx !== -1;
+  }
+
+  /** Returns to the previous page, or to `fallback` when this page was opened directly. */
+  goBack(fallback) {
+    if (window.history.length > 1) window.history.back();
+    else window.location.replace(fallback);
+  }
+
+  /**
+   * Remote Back key. A page handles it with window.onTVBack; returning false passes it on to the
+   * default: detail goes back, content moves to the sidebar, the sidebar goes Home, Home exits.
+   */
+  handleBack() {
+    if (window.onTVBack && window.onTVBack() !== false) return;
+
+    const page = window.location.pathname.split('/').pop() || 'index.html';
+    if (page === 'detail.html') {
+      this.goBack('index.html');
+      return;
+    }
+
+    this.scan();
+    const current = this.getCurrent();
+    const activePill = document.querySelector('#sidebar-nav .nav-pill.active-tab');
+    if (activePill && current && !current.closest('#sidebar-nav') && this.focusElement(activePill)) return;
+
+    if (page !== 'index.html') window.location.href = 'index.html';
+    else window.close();
   }
 
   getCurrent() {
@@ -290,9 +327,9 @@ class SpatialNav {
         e.preventDefault();
         const cur = this.getCurrent();
         if (cur) cur.click();
-      } else if (key === 'Escape' || key === 'XF86Back' || keyCode === 461 || (key === 'Backspace' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA')) {
+      } else if (key === 'Escape' || key === 'XF86Back' || keyCode === 461 || (key === 'Backspace' && !(document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)))) {
         e.preventDefault();
-        if (window.onTVBack) window.onTVBack();
+        this.handleBack();
       }
     });
 
@@ -309,3 +346,8 @@ class SpatialNav {
 }
 
 window.nav = new SpatialNav();
+
+// A page restored from the back/forward cache would show stale progress and a torn-down player.
+window.addEventListener('pageshow', e => {
+  if (e.persisted) window.location.reload();
+});
