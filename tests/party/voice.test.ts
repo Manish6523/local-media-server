@@ -47,8 +47,10 @@ on('not to another party, not from outside, not to oneself, not to a whole room'
 
 on('joined, muted, speaking and left reach the others of the room', async (s) => {
   const { host, guest, other } = await twoParties(s);
+  host.socket.emit('voice-joined', {});
   guest.socket.emit('voice-joined', {});
   assert.deepEqual(await host.receive('voice-peer-joined'), { socketId: id(guest), name: 'Guest 0' });
+  assert.deepEqual(await guest.receive('voice-peer-joined'), { socketId: id(host), name: 'Host' }, 'who comes hears who is there');
   guest.socket.emit('voice-mute-changed', { isMuted: true });
   assert.deepEqual(await host.receive('voice-mute-changed'), { socketId: id(guest), name: 'Guest 0', isMuted: true });
   guest.socket.emit('voice-speaking', { isSpeaking: 'yes' });
@@ -56,7 +58,7 @@ on('joined, muted, speaking and left reach the others of the room', async (s) =>
   guest.socket.emit('voice-left', {});
   assert.deepEqual(await host.receive('voice-peer-left'), { socketId: id(guest), name: 'Guest 0' });
   await sleep(QUIET);
-  assert.deepEqual(guest.events.filter((e) => e.event.startsWith('voice')), []);
+  assert.deepEqual(guest.events.filter((e) => e.event.startsWith('voice')).map((e) => e.event), ['voice-peer-joined']);
   assert.deepEqual(other.events.filter((e) => e.event.startsWith('voice')), []);
 });
 
@@ -65,7 +67,7 @@ on('who was in voice and is gone has left it: by a drop, by leaving the party, b
   const left = () => host.got<{ socketId: string }>('voice-peer-left').map((x) => x.socketId);
   const [drops, leaves, moves, silent] = [await s.client(), await s.client(), await s.client(), await s.client()];
   for (const c of [drops, leaves, moves, silent]) await c.join(code);
-  for (const c of [drops, leaves, moves]) c.socket.emit('voice-joined', {});
+  for (const c of [host, drops, leaves, moves]) c.socket.emit('voice-joined', {});
   await host.until(() => host.got('voice-peer-joined').length === 3);
   const dropId = id(drops);
   drops.socket.disconnect();
@@ -105,3 +107,34 @@ on('whatever is too large or not what it should be is dropped, and harms nobody'
   assert.deepEqual(await guest.receive('webrtc-ice-candidate'), { fromSocketId: id(host), candidate: { candidate: 'c', sdpMid: null, sdpMLineIndex: null, usernameFragment: null } });
 });
 
+
+on('each two in voice hear of each other once, however they come, and those who are not in voice hear nothing', async (s) => {
+  const { host, guests } = await party(s, { guests: 3 });
+  const [a, b, quiet] = guests;
+  const heard = (c: Client) => c.got<{ socketId: string }>('voice-peer-joined').map((x) => x.socketId).sort();
+  for (const c of [host, a, b]) c.socket.emit('voice-joined', {});
+  await sleep(QUIET);
+  for (const c of [host, a, b]) assert.deepEqual(heard(c), [host, a, b].filter((x) => x !== c).map(id).sort());
+  assert.deepEqual(heard(quiet), []);
+  a.socket.emit('voice-joined', {}); // anew, on the same connection
+  await sleep(QUIET);
+  assert.deepEqual([heard(a).length, heard(host).length, heard(b).length], [4, 3, 3]);
+});
+
+on('who sends without end is not heard for a while; a full room setting up is', async (s) => {
+  const { host, guest, other } = await twoParties(s);
+  const got = () => host.got('webrtc-ice-candidate').length;
+  for (let i = 0; i < 800; i++) guest.socket.emit('webrtc-ice-candidate', { targetSocketId: id(host), candidate });
+  await host.until(() => got() === 800);
+  for (let i = 0; i < 1000; i++) guest.socket.emit('webrtc-ice-candidate', { targetSocketId: id(host), candidate });
+  await guest.ask('party:ping');
+  await sleep(QUIET);
+  assert.ok(got() >= 900 && got() <= 1100, `${got()}`);
+  assert.ok(guest.socket.connected);
+  const before = got();
+  guest.socket.emit('voice-speaking', { isSpeaking: true });
+  host.socket.emit('voice-speaking', { isSpeaking: true });
+  await guest.receive('voice-speaking');
+  await sleep(QUIET);
+  assert.deepEqual([host.got('voice-speaking').length, got(), other.got('webrtc-ice-candidate').length], [0, before, 0], 'one limit for all, each has its own');
+}, { timeout: 20_000 });

@@ -19,8 +19,7 @@ export default function PartyNavigation() {
     const before = last.current;
     last.current = partyOf(pathname);
     if (before === null || before === last.current) return;
-    const { room } = getSession().getState();
-    if (!room || room.code === before) getSession().leave(); // on a page of one party there may be a seat in another
+    getSession().leave(before); // on a page of one party there may be a seat in another
   }, [pathname]);
 
   return null;

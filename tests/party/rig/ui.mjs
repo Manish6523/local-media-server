@@ -198,16 +198,17 @@ export function stats(values) {
 }
 
 /**
- * The server as it is, but for films: `cut(true)` ends every one under way and fails the others. A refused connection
+ * The server as it is, but for films: `cut(true)` ends every one under way and fails the others (with 503, or `status`). A refused connection
  * alone would not do: Chrome tries that again by itself for minutes.
  */
 export async function startFilmCutter(port) {
   let isCut = false;
+  let status = 503;
   const films = new Set();
   const sockets = new Set();
   const server = http.createServer((req, res) => {
     const isFilm = req.url.startsWith('/api/stream');
-    if (isFilm && isCut) { res.writeHead(503); res.end(); return; }
+    if (isFilm && isCut) { res.writeHead(status); res.end(); return; }
     if (isFilm) { films.add(req.socket); req.socket.once('close', () => films.delete(req.socket)); }
     const onward = http.request({ host: '127.0.0.1', port, path: req.url, method: req.method, headers: req.headers }, (r) => {
       res.writeHead(r.statusCode, r.headers);
@@ -229,7 +230,7 @@ export async function startFilmCutter(port) {
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
-    cut(on) { isCut = on; if (on) for (const s of films) s.destroy(); },
+    cut(on, code = 503) { isCut = on; status = code; if (on) for (const s of films) s.destroy(); },
     close() { for (const c of sockets) c.destroy(); return new Promise((r) => { server.close(r); }); },
   };
 }

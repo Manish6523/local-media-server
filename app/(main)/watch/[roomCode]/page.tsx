@@ -81,7 +81,7 @@ export default function WatchPartyPage() {
   const isHost = here?.isHost ?? false;
 
   const [adapter] = useState(() => new VideoAdapter({ canChangeRate: true }));
-  const { blocked, cannotPlay, unblock } = usePartyController(adapter);
+  const { blocked, cannotPlay, missing, unblock } = usePartyController(adapter);
   const { playing, onCommand } = usePartyCommands(timeline);
   const { media, error } = useMedia(here && here.mediaId > 0 ? here.mediaId : null);
 
@@ -199,9 +199,11 @@ export default function WatchPartyPage() {
           }}
         />
 
-        {cannotPlay && (
+        {(cannotPlay || missing) && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-black pointer-events-none">
-            <p className="text-white/60 text-lg px-6 text-center">This device can&apos;t play this file yet</p>
+            <p className="text-white/60 text-lg px-6 text-center">
+              {cannotPlay ? "This device can't play this file yet" : "This file is not available right now"}
+            </p>
           </div>
         )}
 

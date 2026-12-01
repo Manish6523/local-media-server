@@ -50,10 +50,10 @@ const as = (v: FakeVideo) => v as unknown as HTMLVideoElement;
 const settle = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
 
 /** A fake element on a clock that the poll follows. */
-function setup(t: import('node:test').TestContext, change: (v: FakeVideo) => void = () => {}) {
+function setup(t: import('node:test').TestContext, change: (v: FakeVideo) => void = () => {}, fetch: typeof globalThis.fetch = () => new Promise(() => {})) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   let now = 1000;
-  const adapter = new VideoAdapter({ canChangeRate: true, now: () => now });
+  const adapter = new VideoAdapter({ canChangeRate: true, now: () => now, fetch });
   const v = new FakeVideo();
   change(v);
   adapter.attach(as(v));
@@ -375,16 +375,6 @@ test('ended: the element, or the last 0.05 s once it was reached', (t) => {
   assert.equal(adapter.ended(), false, 'without a length nothing is reached');
 });
 
-test('cannotPlay: error 3, and error 4 of a film that has not been seen here', (t) => {
-  const { adapter, v } = setup(t, (x) => { x.readyState = 0; });
-  for (const [code, want] of [[1, false], [2, false], [3, true], [4, true]] as const) {
-    v.error = { code };
-    assert.equal(adapter.cannotPlay(), want, `${code}`);
-  }
-  v.error = null;
-  assert.equal(adapter.cannotPlay(), false);
-});
-
 test('cannotPlay: expected audio and nothing decoded after 3 s of playing', async (t) => {
   const { adapter, v, run, heard } = setup(t, (x) => { x.webkitAudioDecodedByteCount = 0; });
   run(20_000);
@@ -667,28 +657,193 @@ test('a seek while it is gone is where it comes back', async (t) => {
   assert.equal(v.time, 70);
 });
 
-test('a film never seen here, a broken film and another film are not loaded again', (t) => {
-  const never = setup(t, (v) => { v.readyState = 0; });
-  never.v.error = { code: 4 };
-  never.v.fire('error');
-  never.run(20_000);
-  assert.deepEqual([never.adapter.cannotPlay(), never.v.loadCalls], [true, 0]);
-  t.mock.timers.reset();
-  const bad = setup(t);
-  bad.v.error = { code: 3 };
-  bad.v.fire('error');
-  bad.run(20_000);
-  assert.deepEqual([bad.adapter.cannotPlay(), bad.v.loadCalls], [true, 0]);
-  t.mock.timers.reset();
-  const other = setup(t);
-  other.v.error = { code: 2 };
-  other.v.fire('error');
-  other.v.attrs.src = '/api/stream?id=8';
-  other.v.error = { code: 4 };
-  other.v.readyState = 0;
-  other.v.fire('emptied', 'loadstart', 'error');
-  other.run(20_000);
-  assert.deepEqual([other.adapter.cannotPlay(), other.v.loadCalls], [true, 0]);
+/** A server that is asked whether the film can be had, and answers when told to. */
+function asking() {
+  const asked: { url: string; range: string | null; signal: AbortSignal; answer(status: number | Error): void }[] = [];
+  const fetch = ((url: string, o: RequestInit) => new Promise<Response>((resolve, reject) => {
+    o.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+    asked.push({
+      url, range: new Headers(o.headers).get('range'), signal: o.signal!,
+      answer: (x) => (typeof x === 'number' ? resolve(new Response(x === 204 ? null : 'x', { status: x })) : reject(x)),
+    });
+  })) as typeof globalThis.fetch;
+  return { asked, fetch };
+}
+/** The first load of a film fails. */
+function refused(t: import('node:test').TestContext) {
+  const server = asking();
+  const x = setup(t, (v) => { v.readyState = 0; }, server.fetch);
+  const fail = () => { x.v.error = { code: 4 }; x.v.readyState = 0; x.v.fire('error'); };
+  fail();
+  return { ...x, ...server, fail, say: () => [x.adapter.loaded(), x.adapter.failed(), x.adapter.cannotPlay(), x.adapter.missing()] };
+}
+const NOTHING = [false, false, false, false];
+const LOST = [false, true, false, false];
+const MISSING = [false, true, false, true];
+const BROKEN = [false, false, true, false];
+
+test('error 4 of a film not seen: the server is asked, and until it answers nothing is said', async (t) => {
+  const { asked, say, run, v } = refused(t);
+  assert.deepEqual(asked.map((a) => [a.url, a.range]), [['/api/stream?id=7', 'bytes=0-0']]);
+  run(4900);
+  assert.deepEqual([say(), v.loadCalls], [NOTHING, 0]);
+});
+
+test('no answer, none in 5 s, 408, 429 and 5xx: lost, and asked for again after 1, 2, 4, 8, 8 s', async (t) => {
+  for (const what of [new Error('offline'), 'silence', 408, 429, 500, 503] as const) {
+    const x = refused(t);
+    if (what === 'silence') x.run(5000); else x.asked[0].answer(what);
+    await settle();
+    assert.deepEqual(x.say(), LOST, String(what));
+    let loads = 0;
+    for (const wait of [1000, 2000, 4000, 8000, 8000]) {
+      x.run(wait - 50);
+      assert.equal(x.v.loadCalls, loads, `${what}: not before ${wait}`);
+      x.run(50);
+      assert.equal(x.v.loadCalls, ++loads);
+      x.v.fire('emptied');
+      x.fail();
+      x.asked.at(-1)!.answer(503);
+      await settle();
+      assert.deepEqual(x.say(), LOST);
+    }
+    x.run(8000);
+    x.v.readyState = 4;
+    x.v.fire('loadedmetadata', 'canplay');
+    assert.deepEqual(x.say(), [true, false, false, false]);
+    t.mock.timers.reset();
+  }
+});
+
+test('404, 403, 410 and the like: not there at the moment, and asked for again', async (t) => {
+  for (const status of [404, 403, 410, 401, 416]) {
+    const x = refused(t);
+    x.asked[0].answer(status);
+    await settle();
+    assert.deepEqual(x.say(), MISSING, `${status}`);
+    x.run(1000);
+    assert.equal(x.v.loadCalls, 1);
+    assert.equal(x.adapter.missing(), true, 'while it is tried');
+    x.v.readyState = 4;
+    x.v.fire('loadedmetadata', 'canplay');
+    assert.deepEqual(x.say(), [true, false, false, false]);
+    t.mock.timers.reset();
+  }
+});
+
+test('the file is there: it cannot be played, after one more try in case it has just come back', async (t) => {
+  for (const status of [200, 206]) {
+    const x = refused(t);
+    x.asked[0].answer(status);
+    await settle();
+    assert.deepEqual([x.say(), x.v.loadCalls], [BROKEN, 1], `${status}`);
+    x.fail();
+    await settle();
+    x.run(60_000);
+    assert.deepEqual([x.say(), x.v.loadCalls, x.asked.length], [BROKEN, 1, 1], 'a second error 4 settles it');
+    t.mock.timers.reset();
+  }
+  const back = refused(t);
+  back.asked[0].answer(206);
+  await settle();
+  back.v.readyState = 4;
+  back.v.fire('loadedmetadata', 'loadeddata', 'canplay');
+  assert.deepEqual(back.say(), [true, false, false, false], 'it had come back');
+});
+
+test('lost at first, and then not playable', async (t) => {
+  const x = refused(t);
+  x.asked[0].answer(503);
+  await settle();
+  x.run(1000);
+  x.fail();
+  x.asked[1].answer(206);
+  await settle();
+  assert.deepEqual([x.say(), x.v.loadCalls], [BROKEN, 2]);
+  x.fail();
+  x.run(60_000);
+  assert.deepEqual([x.say(), x.v.loadCalls], [BROKEN, 2]);
+});
+
+test('an answer about another film, another element or none any more is dropped, and the question with it', async (t) => {
+  for (const [how, leave] of [
+    ['src', (x: ReturnType<typeof refused>) => { x.v.error = null; x.v.attrs.src = '/api/stream?id=8'; x.v.fire('emptied', 'loadstart'); }],
+    ['element', (x) => { const other = new FakeVideo(); other.readyState = 0; x.adapter.attach(as(other)); }],
+    ['none', (x) => x.adapter.attach(null)],
+    ['dispose', (x) => x.adapter.dispose()],
+  ] as [string, (x: ReturnType<typeof refused>) => void][]) {
+    const x = refused(t);
+    leave(x);
+    assert.equal(x.asked[0].signal.aborted, true, how);
+    x.asked[0].answer(206);
+    await settle();
+    assert.deepEqual([x.adapter.cannotPlay(), x.adapter.failed(), x.v.loadCalls], [false, false, 0], how);
+    if (how === 'src') {
+      x.fail();
+      assert.deepEqual([x.say(), x.asked.length], [NOTHING, 2], 'the next film is asked about anew');
+      x.v.error = null;
+    }
+    x.run(20_000);
+    assert.equal(x.v.loadCalls, 0);
+    t.mock.timers.reset();
+  }
+});
+
+test('a film that was seen and is gone is lost at once, and missing once the server says so', async (t) => {
+  const server = asking();
+  const x = setup(t, () => {}, server.fetch);
+  await x.adapter.play();
+  x.run(1000, 1);
+  x.v.error = { code: 4 };
+  x.v.readyState = 0;
+  x.v.fire('error');
+  assert.deepEqual([x.adapter.failed(), x.adapter.missing(), x.adapter.cannotPlay()], [true, false, false]);
+  let heard = 0;
+  await x.heard();
+  x.adapter.onChange(() => { heard++; });
+  server.asked[0].answer(404);
+  await settle();
+  assert.deepEqual([x.adapter.failed(), x.adapter.missing(), x.adapter.cannotPlay(), heard], [true, true, false, 1]);
+  x.run(1000);
+  x.v.error = { code: 4 };
+  x.v.fire('error');
+  server.asked[1].answer(206);
+  await settle();
+  assert.deepEqual([x.adapter.failed(), x.adapter.missing(), x.adapter.cannotPlay()], [true, false, false], 'it was seen: not unplayable');
+});
+
+test('error 3: loaded again at its position, once a minute, then it cannot be played', async (t) => {
+  const x = setup(t);
+  await x.adapter.play();
+  x.run(1000, 1);
+  const break_ = () => { x.v.time = 42; x.v.error = { code: 3 }; x.v.fire('error'); };
+  const recover = () => { x.v.fire('emptied'); x.v.readyState = 1; x.v.time = 0; x.v.fire('loadedmetadata'); x.v.seeking = false; x.v.readyState = 4; x.v.fire('seeked', 'canplay'); };
+  break_();
+  assert.deepEqual([x.v.loadCalls, x.adapter.cannotPlay(), x.adapter.loaded()], [1, false, false]);
+  recover();
+  assert.deepEqual([x.v.seeks.at(-1), x.adapter.loaded()], [42, true]);
+  x.run(60_000);
+  break_();
+  assert.deepEqual([x.v.loadCalls, x.adapter.cannotPlay()], [2, false], 'a minute later');
+  recover();
+  x.run(59_000);
+  break_();
+  assert.deepEqual([x.v.loadCalls, x.adapter.cannotPlay(), x.adapter.failed()], [2, true, false]);
+  x.run(120_000);
+  assert.deepEqual([x.v.loadCalls, x.adapter.cannotPlay()], [2, true], 'and that stays');
+  x.v.attrs.src = '/api/stream?id=8';
+  x.v.error = null;
+  x.v.fire('emptied', 'loadstart');
+  break_();
+  assert.deepEqual([x.v.loadCalls, x.adapter.cannotPlay()], [3, false], 'another film');
+});
+
+test('error 2 of a film not seen is a network error like any other', (t) => {
+  const x = setup(t, (v) => { v.readyState = 0; });
+  x.v.error = { code: 2 };
+  x.v.fire('error');
+  x.run(1000);
+  assert.deepEqual([x.adapter.cannotPlay(), x.v.loadCalls], [false, 1]);
 });
 
 test('what was seen stays known when the element is another one', async (t) => {

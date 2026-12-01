@@ -40,7 +40,7 @@ export default function WatchPartyModal({
   initialMedia?: MediaItem | null;
 }) {
   const router = useRouter();
-  const { room, members } = useWatchParty();
+  const { room, members, ended } = useWatchParty();
 
   const [tab, setTab] = useState<Tab>("create");
   const [createStep, setCreateStep] = useState<CreateStep>("browse");
@@ -525,7 +525,7 @@ export default function WatchPartyModal({
                     <MembersList members={shown} />
                   </div>
 
-                  {!here && <p className="text-red-400 text-xs">{reasonOf("noRoom")}</p>}
+                  {!here && <p className="text-red-400 text-xs">{reasonOf(ended === "replaced" ? "replaced" : "noRoom")}</p>}
 
                   <button
                     onClick={handleStart}

@@ -425,6 +425,19 @@ test('what warm seeks cost is learned as ever, and cold ones know the cold ones'
   near(back.value! - positionAt(w.queue.latest()!, SERVER + back.at), 0.7, 0.1, 'a lost film found again is opened anew');
 });
 
+test('a film that plays, whoever started it, has been opened: its next seek teaches what jumps cost', async () => {
+  const w = setup({ position: 100, checks: true, playLatency: 0 });
+  w.player.playByUser();
+  w.send({ playing: true, intent: true, position: 100 });
+  await w.advance(2000);
+  assert.deepEqual(w.player.of('play'), []);
+  w.player.seekCost = 400;
+  w.send({ playing: true, position: 1000 });
+  await w.advance(3000);
+  w.send({ playing: true, position: 2000 });
+  near(w.seeks().at(-1)!, 2000.4, 0.02);
+});
+
 test('a lost film found again, or another title, teaches warm seeks nothing', async () => {
   for (const how of ['lost', 'title'] as const) {
     let cost = 100;

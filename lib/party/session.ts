@@ -307,8 +307,13 @@ export class PartySession {
     this.cancelIntent(true);
   }
 
-  leave(): void {
+  /** With a code: that party only. A seat in another stays, and only a join of that one is called off. */
+  leave(rawCode?: string): void {
     const { seat } = this;
+    if (rawCode !== undefined && seat && seat.code !== tidy(rawCode)) {
+      if (this.intent?.payload.code === tidy(rawCode)) this.cancelIntent(true);
+      return;
+    }
     if (seat) this.forget();
     this.dropSeat({ ended: null });
     if (seat) this.giveBack(seat);

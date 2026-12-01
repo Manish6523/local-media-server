@@ -36,6 +36,7 @@ export function rememberName(name: string): void {
 
 const REASONS: Record<string, string> = {
   noRoom: "This watch party has ended.",
+  replaced: "This watch party is open in another tab.",
   full: "This watch party is full.",
   busy: "Too fast. Please try again in a moment.",
   update: "VidLock was updated. Please reload this page.",

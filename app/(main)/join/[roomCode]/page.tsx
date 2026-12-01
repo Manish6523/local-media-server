@@ -105,7 +105,9 @@ export default function JoinRoomPage() {
   const handleJoin = () => join(name);
 
   const handleChangeName = () => {
-    getSession().cancelJoin();
+    const session = getSession();
+    session.resume(roomCode); // a seat that is only stored yet, so that it can be given back
+    session.leave(roomCode);
     setAutoJoining(false);
   };
 

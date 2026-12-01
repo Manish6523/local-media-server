@@ -215,8 +215,8 @@ export class FakePlayer implements PlayerAdapter {
   pauseByUser() { this.run(); this.stopPlaying(); }
   playByUser() { this.run(); this.isPaused = false; this.changed(); }
   load() { this.isLoaded = true; this.rate = 1; this.emit(); }
-  /** The element starts over: nothing loaded, at 0, any seek forgotten. */
-  unload() { this.run(); this.isLoaded = false; this.seekGen++; this.seekDone = null; this.pos = 0; this.rate = 1; this.changed(); }
+  /** The element starts over: nothing loaded, paused, at 0, any seek forgotten. */
+  unload() { this.run(); this.stopPlaying(); this.isLoaded = false; this.seekGen++; this.seekDone = null; this.pos = 0; this.rate = 1; this.changed(); }
   /** The picture stands still for this long. */
   stallFor(ms: number) {
     this.run();

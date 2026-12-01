@@ -623,7 +623,8 @@ export default function MediaPlayer({
     >
       {/* Video */}
       <video
-        x-webkit-airplay="allow"
+        x-webkit-airplay={watchPartyMode ? "deny" : "allow"}
+        disableRemotePlayback={watchPartyMode !== undefined}
         ref={attachVideo}
         key={`${mediaId}-${state.activeAudioTrack}-${streamMode}-${needsTranscode}`}
         src={needsTranscode ? undefined : videoSrc}
@@ -778,13 +779,15 @@ export default function MediaPlayer({
               <Tv className="w-4 h-4" />
             </button>
 
-            <CastButton
-              videoRef={videoRef}
-              videoSrc={videoSrc}
-              title={title}
-              className="text-white/80 hover:text-white transition-colors p-0 hover:bg-transparent"
-              iconClassName="w-4 h-4"
-            />
+            {!watchPartyMode && (
+              <CastButton
+                videoRef={videoRef}
+                videoSrc={videoSrc}
+                title={title}
+                className="text-white/80 hover:text-white transition-colors p-0 hover:bg-transparent"
+                iconClassName="w-4 h-4"
+              />
+            )}
           </div>
 
           {/* Watch Party Panel Toggle Button */}

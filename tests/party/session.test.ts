@@ -714,6 +714,48 @@ describe('party session', { concurrency: 8 }, () => {
     assert.equal(t.w.of('party:resume').length, 0);
   });
 
+  on('leaving one party by its code: its seat, or the join of it under way, and nothing of another', async (t) => {
+    const there = t.page();
+    const b = await there.session.create(FILM, 'There', 0);
+    const p = t.page();
+    const a = await p.session.create(FILM, 'Host', 0);
+    p.session.leave(b.code as string);
+    await sleep(100);
+    assert.deepEqual([p.room?.code, p.saved()?.code], [a.code, a.code], 'not where it sits');
+    t.w.tamper = (x) => (x.event === 'party:join' ? (real, reply) => setTimeout(() => reply(real), 300) : undefined);
+    const joined = p.session.join(b.code as string, 'Ann');
+    await p.until(() => t.w.of('party:join').length === 1);
+    p.session.leave((b.code as string).toLowerCase());
+    assert.equal((await joined).error, 'cancelled');
+    await p.until(() => (t.w.of('party:leave').some((x) => x.payload.code === b.code)));
+    await there.until(() => there.state.members.length === 1);
+    const q = t.page();
+    const c = await q.session.create(FILM, 'Host', 0);
+    q.session.leave(c.code as string);
+    assert.deepEqual([q.room, q.saved()], [null, null]);
+    await q.until(() => t.w.of('party:leave').some((x) => x.payload.code === c.code));
+  });
+
+  on('a resume that is left before it is answered is over: the seat is given back, and another name is another seat', async (t) => {
+    const lobby = t.page();
+    const made = await lobby.session.create(FILM, 'Lobby', 0);
+    const first = t.page();
+    await first.session.join(made.code as string, 'Old');
+    const store = new Map(first.store);
+    first.close();
+    const p = t.page({ store });
+    t.w.tamper = (x) => (x.event === 'party:resume' && x.sid === p.sid ? (real, reply) => setTimeout(() => reply(real), 300) : undefined);
+    void p.session.resume(made.code as string);
+    const joined = p.session.join(made.code as string, 'Old');
+    p.session.resume(made.code as string);
+    p.session.leave(made.code as string);
+    assert.equal((await joined).error, 'cancelled');
+    await sleep(500);
+    assert.deepEqual([p.room, p.saved()], [null, null]);
+    await p.session.join(made.code as string, 'New');
+    await lobby.until(() => lobby.state.members.map((m) => m.name).join() === 'Lobby,New');
+  });
+
   on('a leave that meets a busy server is said again', async (t) => {
     const { host, code } = await party(t.s, { guests: 0 });
     const p = t.page();

@@ -19,7 +19,7 @@ interface CreateRoomModalProps {
 export default function CreateRoomModal({
   isOpen, onClose, mediaId, mediaTitle, mediaPoster, onStartWatching,
 }: CreateRoomModalProps) {
-  const { room, members } = useWatchParty();
+  const { room, members, ended } = useWatchParty();
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState("");
   const [roomCode, setRoomCode] = useState("");
@@ -174,7 +174,7 @@ export default function CreateRoomModal({
               </div>
 
               {/* Start */}
-              {!here && <p className="text-[#E50914] text-xs">{reasonOf("noRoom")}</p>}
+              {!here && <p className="text-[#E50914] text-xs">{reasonOf(ended === "replaced" ? "replaced" : "noRoom")}</p>}
               <button
                 onClick={handleStart}
                 disabled={!here}

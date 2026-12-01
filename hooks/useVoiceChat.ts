@@ -37,6 +37,8 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
     null
   );
   const prevSpeakingRef = useRef(false);
+  /** The request for the microphone that is under way. */
+  const asking = useRef<object | null>(null);
 
   // For values used inside callbacks
   const isVoiceEnabledRef = useRef(false);
@@ -167,6 +169,8 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
 
   // ── Join voice chat ─────────────────────────────────────────
   const joinVoice = useCallback(async () => {
+    if (asking.current || isVoiceEnabledRef.current) return;
+    const own = (asking.current = {});
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -176,6 +180,11 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
         },
         video: false,
       });
+      if (asking.current !== own) { // left meanwhile
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      asking.current = null;
 
       localStreamRef.current = stream;
       setMicPermission("granted");
@@ -190,6 +199,8 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
 
       console.log("[Voice] Joined voice chat, mic active");
     } catch (err) {
+      if (asking.current !== own) return;
+      asking.current = null;
       console.error("[Voice] Mic permission denied:", err);
       setMicPermission("denied");
     }
@@ -241,7 +252,14 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
     if (!isInRoom) return;
     const socket = getSession().socket();
 
-    // A new peer joined voice — WE initiate the connection to them
+    const addPeer = (socketId: string, name: string) => {
+      setVoicePeers((prev) => [
+        ...prev.filter((p) => p.socketId !== socketId),
+        { socketId, name, isMuted: false, isSpeaking: false, stream: null },
+      ]);
+    };
+
+    // Both sides hear of it, so both know who calls: the lower id. If both called, neither would get through.
     const onPeerJoined = async ({
       socketId,
       name,
@@ -250,27 +268,18 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
       name: string;
     }) => {
       if (!isVoiceEnabledRef.current) return;
+      addPeer(socketId, name);
+      if (socketId < (socket.id ?? "")) return;
       console.log(`[Voice] ${name} joined voice — creating offer`);
 
       const pc = createPeerConnection(socketId, name);
-      setVoicePeers((prev) => [
-        ...prev.filter((p) => p.socketId !== socketId),
-        {
-          socketId,
-          name,
-          isMuted: false,
-          isSpeaking: false,
-          stream: null,
-        },
-      ]);
-
-      // Create and send offer
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      signal("webrtc-offer", {
-        targetSocketId: socketId,
-        offer,
-      });
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (peerConnectionsRef.current.get(socketId) === pc) signal("webrtc-offer", { targetSocketId: socketId, offer });
+      } catch (err) {
+        console.warn("[Voice] Offer failed:", err); // replaced or left meanwhile
+      }
     };
 
     // We received an offer — send answer
@@ -287,24 +296,15 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
       console.log(`[Voice] Received offer from ${fromName}`);
 
       const pc = createPeerConnection(fromSocketId, fromName);
-      setVoicePeers((prev) => [
-        ...prev.filter((p) => p.socketId !== fromSocketId),
-        {
-          socketId: fromSocketId,
-          name: fromName,
-          isMuted: false,
-          isSpeaking: false,
-          stream: null,
-        },
-      ]);
-
-      await pc.setRemoteDescription(new RTCSessionDescription(offer));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      signal("webrtc-answer", {
-        targetSocketId: fromSocketId,
-        answer,
-      });
+      addPeer(fromSocketId, fromName);
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (peerConnectionsRef.current.get(fromSocketId) === pc) signal("webrtc-answer", { targetSocketId: fromSocketId, answer });
+      } catch (err) {
+        console.warn("[Voice] Answer failed:", err);
+      }
     };
 
     // We received an answer
@@ -316,9 +316,10 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
       answer: RTCSessionDescriptionInit;
     }) => {
       const pc = peerConnectionsRef.current.get(fromSocketId);
-      if (pc) {
-        await pc.setRemoteDescription(new RTCSessionDescription(answer));
-        console.log(`[Voice] Answer received from ${fromSocketId}`);
+      try {
+        await pc?.setRemoteDescription(new RTCSessionDescription(answer));
+      } catch (err) {
+        console.warn("[Voice] Answer not used:", err); // to an offer before this connection
       }
     };
 
@@ -423,6 +424,7 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
   useEffect(() => {
     if (!isInRoom) return;
     return () => {
+      asking.current = null;
       if (isVoiceEnabledRef.current) leaveVoice();
     };
   }, [isInRoom, leaveVoice]);

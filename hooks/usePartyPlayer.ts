@@ -7,10 +7,11 @@ import { getSession } from "@/lib/party/session";
 import type { VideoAdapter } from "@/lib/party/videoAdapter";
 
 /** Keeps the player in `adapter` with the party, and tells the server how it does. */
-export function usePartyController(adapter: VideoAdapter): { blocked: boolean; cannotPlay: boolean; unblock(): void } {
+export function usePartyController(adapter: VideoAdapter): { blocked: boolean; cannotPlay: boolean; missing: boolean; unblock(): void } {
   const controller = useRef<SyncController | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [cannotPlay, setCannotPlay] = useState(false);
+  const [missing, setMissing] = useState(false);
 
   useEffect(() => {
     const session = getSession();
@@ -36,6 +37,7 @@ export function usePartyController(adapter: VideoAdapter): { blocked: boolean; c
       session.report({ ...r, hidden: document.hidden });
     };
     const unReport = c.onReportChange(report);
+    const unMissing = adapter.onChange(() => setMissing(adapter.missing()));
     const unSession = session.subscribe(() => c.wake());
     const check = setInterval(() => { session.tick(); c.check(); }, DRIFT_CHECK_INTERVAL);
     const beat = setInterval(report, REPORT_INTERVAL);
@@ -46,6 +48,7 @@ export function usePartyController(adapter: VideoAdapter): { blocked: boolean; c
       clearInterval(beat);
       clearInterval(check);
       unSession();
+      unMissing();
       unReport();
       unTick();
       c.stop();
@@ -54,7 +57,7 @@ export function usePartyController(adapter: VideoAdapter): { blocked: boolean; c
   }, [adapter]);
 
   const unblock = useCallback(() => controller.current?.unblock(), []);
-  return { blocked, cannotPlay, unblock };
+  return { blocked, cannotPlay, missing, unblock };
 }
 
 /** How long a press shows before the room has answered it. */

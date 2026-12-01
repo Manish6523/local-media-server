@@ -411,6 +411,101 @@ test('a lost connection to the film: loaded again by itself, no HLS, back in syn
   await R.end(p);
 });
 
+test('a refresh while the film cannot be had: never called unplayable, and back once it can', T(240_000), async () => {
+  const front = await startFilmCutter((await R.rig()).port);
+  R.open.push(front);
+  const p = await R.party(five, { guestPages: [await R.page({ origin: front.origin })] });
+  for (const page of p.all) await page.waitFor(isPlaying, 15_000);
+  front.cut(true);
+  await p.guest.goto(`watch/${p.code}`, `!!${video}`);
+  for (const end = Date.now() + 2500; Date.now() < end; await sleep(50)) assert.equal(await p.guest.eval(says("can't play this file")), false);
+  front.cut(false);
+  const began = Date.now();
+  await p.guest.waitFor(isPlaying, 20_000);
+  await inSync(p.all, 20_000);
+  say(`first load refused: in sync ${Date.now() - began} ms after the film could be had`);
+  assert.equal(await asked(p.guest, '/api/hls'), 0);
+  front.cut(true, 404);
+  await press(p.host, scrub(0.9));
+  await p.guest.waitFor(says('This file is not available right now'), 30_000);
+  assert.equal(await p.guest.eval(says("can't play this file")), false);
+  front.cut(false);
+  await p.guest.waitFor(`!${says('This file is not available right now')} && ${isPlaying}`, 20_000);
+  await R.end(p);
+});
+
+test('no casting and no AirPlay in a party', T(120_000), async () => {
+  const p = await running();
+  const page = await R.page({ init: ';window.cast = { framework: { CastContext: { getInstance: () => ({ addEventListener() {}, removeEventListener() {} }) }, SessionState: {}, CastContextEventType: {} } }; window.chrome = { ...window.chrome, cast: {} };' });
+  await page.goto(`player/${await R.idOf(long)}`, `!!${video}`);
+  await page.waitFor(`!!${button('Cast to Screen')}`, 5000);
+  const store = await p.guest.eval("JSON.stringify({ ...sessionStorage })");
+  await page.goto('api/system-info');
+  await page.eval(`Object.assign(sessionStorage, JSON.parse(${JSON.stringify(store)}))`);
+  await page.goto(`watch/${p.code}`, `!!${video}`);
+  await page.waitFor(isPlaying, 15_000);
+  await sleep(1500);
+  assert.equal(await page.eval(`!!${button('Cast to Screen')}`), false);
+  assert.deepEqual(await page.eval(`[${video}.getAttribute('x-webkit-airplay'), ${video}.disableRemotePlayback]`), ['deny', true]);
+  await click(p.guest, button('Use this tab'));
+  await p.guest.waitFor(isPlaying, 10_000);
+  await R.close(page);
+});
+
+test('leaving the join page of one party calls that join off, and keeps the seat in another', T(120_000), async () => {
+  const proxy = await startProxy((await R.rig()).port);
+  R.open.push(proxy);
+  const [a, joe] = [await R.page(), await R.page({ origin: proxy.origin })];
+  const code = await R.create(a, clip);
+  await R.create(joe, long, 'Joe');
+  proxy.set({ delayMs: 500 });
+  await joe.eval(`window.next.router.push('/join/${code}')`);
+  await joe.waitFor(`${at(`/join/${code}`)} && ${says('Joining as')}`, 15_000);
+  await sleep(900); // the name is used after 0.6 s, and takes 0.5 s to the server
+  await joe.eval("window.next.router.push('/movies')");
+  await joe.waitFor(at('/movies'), 10_000);
+  proxy.set({ delayMs: 0 });
+  await sleep(4000);
+  assert.deepEqual(await names(code), ['Host*']);
+  await R.close(a, joe);
+});
+
+test('"change name" gives the seat back, before its name is used and while the server is asked, and another name is used', T(120_000), async () => {
+  const proxy = await startProxy((await R.rig()).port);
+  R.open.push(proxy);
+  const [host, joe] = [await R.page(), await R.page({ origin: proxy.origin })];
+  const code = await R.create(host, clip);
+  await R.lobby(joe, code, 'Joe');
+  for (const [name, delayMs, wait] of [['Ann', 0, 50], ['Bob', 800, 1000]]) {
+    await joe.goto(`join/${code}`, says('Joining as'));
+    proxy.set({ delayMs });
+    await sleep(wait);
+    await click(joe, button('Not you? Change name'));
+    proxy.set({ delayMs: 0 });
+    await sleep(2500);
+    assert.equal(await joe.eval(says('Waiting for host')), false, name);
+    await until(async () => (await names(code)).join() === 'Host*', 5000);
+    await fill(joe, 'Your name', name);
+    await click(joe, button('Join Watch Party'));
+    await joe.waitFor(says('Waiting for host to start'), 10_000);
+    await until(async () => (await names(code)).join() === `${name},Host*`, 5000);
+  }
+  await R.close(host, joe);
+});
+
+test('a lobby taken over by another tab says so in the window', T(120_000), async () => {
+  const host = await R.page();
+  const code = await R.create(host, clip);
+  const store = await host.eval("JSON.stringify({ ...sessionStorage })");
+  const tab = await R.page();
+  await tab.goto('api/system-info');
+  await tab.eval(`Object.assign(sessionStorage, JSON.parse(${JSON.stringify(store)}))`);
+  await tab.goto(`join/${code}`, says('Start Watching'));
+  await host.waitFor(says('open in another tab'), 5000);
+  assert.equal(await host.eval(says('This watch party has ended')), false);
+  await R.close(host, tab);
+});
+
 test('a browser that blocks sound: one tap, and nobody waits meanwhile', T(240_000), async () => {
   const guest = await R.page({ autoplay: false });
   const p = await R.party(long, { guestPages: [guest] });
@@ -443,20 +538,76 @@ test('the same party in a second tab: the first says so, and can take it back', 
   await R.close(tab);
 });
 
-test('voice: both hear of each other, also after a drop, and it ends with the party', T(180_000), async () => {
-  const args = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'];
-  // No relay servers on the internet. Every connection is kept, to see that sound really comes.
-  const init = `;(() => {
+const VOICE = {
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+  // No relay servers on the internet. Every connection and every microphone is kept, to see that sound really comes and really ends.
+  init: `;(() => {
     const ask = window.fetch;
     window.fetch = (url, o) => (String(url).includes('/api/turn-config') ? Promise.resolve(new Response('{"iceServers":[]}')) : ask(url, o));
     const Real = RTCPeerConnection;
-    window.rig.peers = [];
+    Object.assign(window.rig, { peers: [], mics: [], micDelay: 0 });
     window.RTCPeerConnection = class extends Real { constructor(...a) { super(...a); window.rig.peers.push(this); } };
-  })();`;
-  const connected = "window.rig.peers.filter((x) => x.connectionState === 'connected').length";
+    const mic = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (o) => {
+      await new Promise((f) => setTimeout(f, window.rig.micDelay));
+      const s = await mic(o);
+      window.rig.mics.push(s);
+      return s;
+    };
+  })();`,
+};
+const connected = "window.rig.peers.filter((x) => x.connectionState === 'connected').length";
+const liveMics = "window.rig.mics.filter((s) => s.getTracks().some((t) => t.readyState === 'live')).length";
+
+test('voice: a microphone granted late, or twice, is not left on', T(240_000), async () => {
+  const p = await R.party(long, { hostPage: await R.page(VOICE), guestPages: [await R.page(VOICE)], watched: false });
+  for (const page of p.all) await page.waitFor(isPlaying, 20_000);
+  await p.host.eval('window.rig.micDelay = 1000');
+  await p.host.eval(`(() => { const b = ${button('Join Voice Chat')}; b.click(); b.click(); })()`);
+  await sleep(300);
+  await p.host.eval(`(${button('Join Voice Chat')} || { click() {} }).click()`);
+  await p.host.waitFor(says('VOICE ROOM'), 5000);
+  await sleep(1500);
+  assert.deepEqual(await p.host.eval(`[window.rig.mics.length, ${liveMics}]`), [1, 1], 'pressed three times');
+  await click(p.host, button('Leave Voice Chat'));
+  assert.equal(await p.host.eval(liveMics), 0);
+  // Left the page while the browser asks.
+  await p.guest.eval('window.rig.micDelay = 1500');
+  await click(p.guest, button('Join Voice Chat'));
+  await sleep(200);
+  await p.guest.eval("window.next.router.push('/movies')");
+  await p.guest.waitFor(`${at('/movies')} && window.rig.mics.length === 1`, 10_000);
+  await sleep(300);
+  assert.equal(await p.guest.eval(liveMics), 0, 'after leaving');
+  await R.end(p);
+});
+
+test('voice: both join at the same moment, and after both dropped: they hear each other', T(240_000), async () => {
   const proxy = await startProxy((await R.rig()).port);
   R.open.push(proxy);
-  const p = await R.party(long, { hostPage: await R.page({ args, init }), guestPages: [await R.page({ args, init, origin: proxy.origin })] });
+  const p = await R.party(long, { hostPage: await R.page({ ...VOICE, origin: proxy.origin }), guestPages: [await R.page({ ...VOICE, origin: proxy.origin })], watched: false });
+  for (const page of p.all) await page.waitFor(isPlaying, 20_000);
+  for (let round = 0; round < 4; round++) {
+    await Promise.all(p.all.map((page) => page.eval(`${button('Join Voice Chat')}.click()`)));
+    for (const page of p.all) await page.waitFor(`${says('VOICE ROOM (2)')} && ${connected} === 1`, 8000);
+    await Promise.all(p.all.map((page) => click(page, button('Leave Voice Chat'))));
+    for (const page of p.all) await page.waitFor(`${connected} === 0`, 5000);
+  }
+  await Promise.all(p.all.map((page) => page.eval(`${button('Join Voice Chat')}.click()`)));
+  for (const page of p.all) await page.waitFor(`${connected} === 1`, 8000);
+  const made = await p.host.eval('window.rig.peers.length');
+  proxy.dropAll();
+  await p.host.waitFor(`window.rig.peers.length > ${made}`, 15_000);
+  for (const page of p.all) await page.waitFor(`${says('VOICE ROOM (2)')} && ${connected} === 1`, 15_000);
+  await sleep(1000);
+  for (const page of p.all) assert.equal(await page.eval(connected), 1);
+  await R.end(p);
+});
+
+test('voice: both hear of each other, also after a drop, and it ends with the party', T(180_000), async () => {
+  const proxy = await startProxy((await R.rig()).port);
+  R.open.push(proxy);
+  const p = await R.party(long, { hostPage: await R.page(VOICE), guestPages: [await R.page({ ...VOICE, origin: proxy.origin })] });
   for (const page of p.all) await page.waitFor(isPlaying, 20_000);
   for (const page of p.all) { await click(page, button('Join Voice Chat')); await page.waitFor(says('VOICE ROOM')); }
   const both = async (ms) => {

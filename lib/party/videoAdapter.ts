@@ -6,6 +6,7 @@ export interface VideoAdapterOptions {
   canChangeRate: boolean;
   /** ms */
   now?(): number;
+  fetch?: typeof globalThis.fetch;
 }
 
 type Video = HTMLVideoElement & {
@@ -29,12 +30,17 @@ const IDLE_FOR = 250;
 const IDLE = 1;
 /** How long after a failure the film is asked for again (ms); the last one over and over. */
 const RETRY_AFTER = [1000, 2000, 4000, 8000];
+/** The server's word on whether the film can be had (ms). */
+const ASK_LIMIT = 5000;
+/** A film that broke on the way is given another try this often (ms). */
+const BROKEN_EVERY = 60_000;
 /** Without any sound decoded after playing this long (s), there will be none. */
 const AUDIO_AFTER = 3;
 
 export class VideoAdapter implements PlayerAdapter {
   readonly canChangeRate: boolean;
   private readonly now: () => number;
+  private readonly fetch: typeof globalThis.fetch;
   private readonly listeners = new Set<() => void>();
   private disposed = false;
 
@@ -69,6 +75,11 @@ export class VideoAdapter implements PlayerAdapter {
 
   /** What has shown a picture here. If that cannot be opened any more, the way to it is gone, not the film. */
   private readonly seen = new Set<string>();
+  /** A browser calls a film it could not get and one it cannot play the same: what the server says of it. */
+  private answer: 'lost' | 'missing' | 'there' | null = null;
+  private asking: AbortController | null = null;
+  private brokenAt = -Infinity;
+  private isBroken = false;
   private retries = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** The last thing the element was told, here or by somebody else. */
@@ -78,6 +89,7 @@ export class VideoAdapter implements PlayerAdapter {
   constructor(o: VideoAdapterOptions) {
     this.canChangeRate = o.canChangeRate;
     this.now = o.now ?? (() => performance.now());
+    this.fetch = o.fetch ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   /** Any time, any number of times. Another element is another player, whatever it shows. */
@@ -189,7 +201,7 @@ export class VideoAdapter implements PlayerAdapter {
     this.sample();
     const { el } = this;
     if (!el) return false;
-    if (el.error && (el.error.code === 3 || el.error.code === 4) && !this.failed()) return true;
+    if (this.answer === 'there' || this.isBroken) return true;
     // A browser counting no picture either does not count at all.
     return this.expectsAudio && this.played >= AUDIO_AFTER && el.webkitAudioDecodedByteCount === 0 && el.webkitVideoDecodedByteCount !== 0;
   }
@@ -197,8 +209,17 @@ export class VideoAdapter implements PlayerAdapter {
   /** The film cannot be had at the moment. It is asked for again by itself. */
   failed(): boolean {
     this.sample();
-    const code = this.el?.error?.code;
-    return code === 2 || (code === 4 && this.src !== null && this.seen.has(this.src));
+    switch (this.el?.error?.code) {
+      case 2: return true;
+      case 4: return (this.src !== null && this.seen.has(this.src)) || this.answer === 'lost' || this.answer === 'missing';
+      default: return false;
+    }
+  }
+
+  /** The server does not have it, as far as it says. */
+  missing(): boolean {
+    this.sample();
+    return this.answer === 'missing';
   }
 
   play(): Promise<void> {
@@ -255,14 +276,14 @@ export class VideoAdapter implements PlayerAdapter {
     this.sample();
     this.setPoll();
     this.waitForIdle();
-    this.retryLater();
+    this.onFault();
   }
 
   private unbind(): void {
     const { el } = this;
     if (!el) return;
-    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
+    this.stopRetry();
+    this.stopAsking();
     for (const type of NEWS) el.removeEventListener(type, this.onNews);
     el.removeEventListener('timeupdate', this.look);
     this.unmute();
@@ -300,7 +321,7 @@ export class VideoAdapter implements PlayerAdapter {
     if (e.type === 'ended' && el?.ended) this.reachedEnd = true;
     if (e.type === 'waiting' && this.moved) this.waitingAt = this.position();
     if (e.type === 'canplay') this.retries = 0;
-    if (e.type === 'error') this.retryLater();
+    if (e.type === 'error') this.onFault();
     if (e.type === 'play' || e.type === 'pause') this.noteOutside(e.type);
     this.setPoll();
     this.waitForIdle();
@@ -320,16 +341,71 @@ export class VideoAdapter implements PlayerAdapter {
     for (const fn of [...this.outsiders]) fn(what);
   }
 
+  private onFault(): void {
+    if (this.el?.error?.code === 4) this.ask();
+    if (this.el?.error?.code === 3 && !this.isBroken) {
+      this.isBroken = this.now() - this.brokenAt < BROKEN_EVERY;
+      this.brokenAt = this.now();
+      if (!this.isBroken) this.reload();
+    }
+    this.retryLater();
+  }
+
+  /** Whether it is the film that this browser cannot play, or only the way to it. */
+  private ask(): void {
+    const { el, src } = this;
+    if (!el || src === null || this.answer === 'there') return;
+    this.stopAsking();
+    const asking = (this.asking = new AbortController());
+    const timer = setTimeout(() => asking.abort(), ASK_LIMIT);
+    const answered = (status: number) => {
+      clearTimeout(timer);
+      if (this.asking === asking) this.onAnswer(status);
+      asking.abort(); // the film itself is not wanted
+    };
+    this.fetch(src, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', signal: asking.signal }).then((r) => answered(r.status), () => answered(0));
+  }
+
+  private stopAsking(): void {
+    const { asking } = this;
+    this.asking = null;
+    asking?.abort();
+  }
+
+  private onAnswer(status: number): void {
+    this.asking = null;
+    const isThere = status === 200 || status === 206;
+    const isSeen = this.src !== null && this.seen.has(this.src);
+    if (isThere) this.answer = isSeen ? null : 'there';
+    else this.answer = status === 0 || status === 408 || status === 429 || status >= 500 ? 'lost' : 'missing';
+    if (this.answer === 'there') { // but perhaps only just
+      this.stopRetry();
+      this.reload();
+    } else {
+      this.retryLater();
+    }
+    this.schedule();
+  }
+
   private retryLater(): void {
     if (this.retryTimer !== null || !this.failed()) return;
     const wait = RETRY_AFTER[Math.min(this.retries++, RETRY_AFTER.length - 1)];
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (!this.el || !this.failed()) return;
-      const at = this.wanted ?? this.el.currentTime;
-      this.el.load();
-      this.wanted = at;
+      if (this.failed()) this.reload();
     }, wait);
+  }
+
+  private stopRetry(): void {
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+  }
+
+  private reload(): void {
+    if (!this.el) return;
+    const at = this.wanted ?? this.el.currentTime;
+    this.el.load();
+    this.wanted = at;
   }
 
   private setPoll(): void {
@@ -360,6 +436,11 @@ export class VideoAdapter implements PlayerAdapter {
     if (!same) {
       this.wanted = null;
       this.retries = 0;
+      this.answer = null;
+      this.brokenAt = -Infinity;
+      this.isBroken = false;
+      this.stopRetry();
+      this.stopAsking();
     }
     this.reachedEnd = false;
     this.played = 0;
@@ -374,7 +455,10 @@ export class VideoAdapter implements PlayerAdapter {
       this.src = src;
       this.forget();
     } else if (el.readyState === 0) this.forget(true);
-    if (src !== null && el.readyState >= 2 && !el.error) this.seen.add(src);
+    if (src !== null && el.readyState >= 2 && !el.error) {
+      this.seen.add(src);
+      this.answer = null;
+    }
     if (el.seeking || el.networkState !== IDLE) this.busyAt = this.now();
     const position = el.currentTime;
     if (!el.seeking && (el.ended || (el.duration > 0 && position >= el.duration))) this.reachedEnd = true;

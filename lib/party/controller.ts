@@ -127,8 +127,8 @@ export class SyncController {
   private settling: { cost: Cost; at: number; position: number; from: number; until: number | null } | null = null;
   /** Sought or loaded since it last played. */
   private fresh = true;
-  /** Neither sought nor played since it loaded: the next seek also opens the film, which a later one does not. */
-  private cold = true;
+  /** Where it loaded, while neither sought nor played since: the next seek also opens the film, which a later one does not. */
+  private coldAt: number | null = null;
   private stuck: { what: object | 'stall'; since: number; position: number; loaded: number } | null = null;
   private readonly seekCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
   private readonly coldSeekCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
@@ -528,7 +528,7 @@ export class SyncController {
   private seekTo(target: Target): boolean {
     const { adapter, mono } = this.o;
     const to = this.aim(target);
-    const seek = { to, at: mono(), cost: this.cost(target), clean: !adapter.stalled(), cold: this.cold };
+    const seek = { to, at: mono(), cost: this.cost(target), clean: !adapter.stalled(), cold: this.coldAt !== null };
     this.starting = this.settling = null;
     this.fresh = true;
     this.drifting.restart();
@@ -548,7 +548,7 @@ export class SyncController {
     if (!target.play) return 0;
     const { freshCost, resumeCost } = this;
     const then = this.o.adapter.paused() ? freshCost.value() : resumeCost.value(freshCost, GUESS_MAX);
-    const seek = this.cold ? this.coldSeekCost.value(this.seekCost) : this.seekCost.value();
+    const seek = this.coldAt !== null ? this.coldSeekCost.value(this.seekCost) : this.seekCost.value();
     return seek + then;
   }
 
@@ -574,7 +574,10 @@ export class SyncController {
     this.observeSettling(now, isGap);
     this.observeSeek(now);
     this.observeStart(now);
-    if (!adapter.paused() && !adapter.seeking() && !this.seek && !this.starting) this.fresh = false;
+    if (!adapter.paused() && !adapter.seeking() && !this.seek && !this.starting) {
+      this.fresh = false;
+      if (adapter.position() > (this.coldAt ?? Infinity)) this.coldAt = null; // unpaused alone may still be loading
+    }
     this.observeStuck(now);
   }
 
@@ -594,7 +597,7 @@ export class SyncController {
     if (loaded && this.wasLost) this.foundAgain();
     if (loaded && !this.wasLoaded) this.fresh = true;
     if (loaded && !this.wasLoaded && !this.seek) { // loaded again: it may be anywhere
-      this.cold = true;
+      this.coldAt = this.o.adapter.position();
       this.tries = 0;
       if (this.rate !== 1 && !Number.isNaN(this.rate)) this.setRate(1);
     }
@@ -615,7 +618,7 @@ export class SyncController {
     const { seek } = this;
     if (!seek || !this.isLoaded() || adapter.seeking()) return;
     this.seek = null;
-    this.cold = false;
+    this.coldAt = null;
     const ahead = adapter.position() - seek.to;
     const playable = adapter.paused() ? 0 : (now - seek.at) / 1000;
     const isThere = ahead >= -LANDED && ahead <= LANDED + playable;
@@ -636,7 +639,6 @@ export class SyncController {
       this.settling = { cost: starting.cost, at: starting.at, position: starting.position, from: starting.position, until: null };
       this.observeSettling(now, false);
     }
-    if (moved > 0) this.cold = false;
     if (moved !== 0) this.starting = null;
   }
 
