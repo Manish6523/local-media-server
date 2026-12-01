@@ -266,6 +266,7 @@ describe('party session', { concurrency: 8 }, () => {
     p.session.command({ type: 'pause' });
     p.session.report(report());
     assert.equal(p.session.chat('x'), false, 'and it is not said to be sent');
+    p.socket.emit('party:chat', { text: 'by somebody else' });
     await p.until(() => p.sid && p.sid !== first);
     await p.until(() => p.state.timeline && !p.state.timeline.intent);
     assert.equal(t.w.log.find((x) => x.sid === p.sid)!.event, 'party:resume');
@@ -288,6 +289,8 @@ describe('party session', { concurrency: 8 }, () => {
     transport.writable = false;
     p.session.report(report());
     transport.writable = true;
+    p.session.chat('takes along what was kept');
+    await p.until(() => t.w.of('party:chat').length === 1);
     await sleep(50);
     assert.equal(t.w.of('party:report').length, 1, 'dropped, not kept');
   });
