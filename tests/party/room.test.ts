@@ -410,7 +410,7 @@ test('a home member who connects while nobody holds the role is promoted, still 
   w.drop(host);
   w.advance(20_000);
   w.drop(a);
-  w.advance(12_000);
+  w.advance(32_000);
   assert.deepEqual(w.hosts(), []);
   assert.deepEqual(w.systems(net), [WAITING_TEXT]);
   w.back(a);
@@ -626,7 +626,7 @@ test('a guest whose token outlives the reservation still finds the room, and is 
 
 test('role reserved while the room was empty under 30 s: keeps playing, pauses if the host stays away', () => {
   const setup = () => {
-    const p = party();
+    const p = party({ guests: [{ name: 'Net', home: false }] });
     p.w.drop(p.host);
     p.w.advance(8000);
     p.w.drop(p.guest);          // empty from 8 s
@@ -645,8 +645,10 @@ test('role reserved while the room was empty under 30 s: keeps playing, pauses i
   assert.deepEqual(a.w.systems(a.guest), []);
 
   const b = setup();
+  const p = b.w.position();
   b.w.advance(5000);
   assert.equal(b.w.latest().intent, false);
+  near(b.w.latest().position, p + 5 + LEAD_MIN / 1000);
   assert.deepEqual(b.w.systems(b.guest), [WAITING_TEXT]);
   assert.deepEqual(b.w.hosts(), []);
 });
@@ -849,21 +851,501 @@ test('what is emitted or returned is a copy', () => {
   assert.equal(JSON.stringify([w.timelines(), w.members()]), good);
 });
 
-test('rev never falls, and there is at most one host, across drops, ticks and commands', () => {
-  const { w, host, guest } = party();
-  let rev = 0;
-  for (let i = 0; i < 400; i++) {
-    const k = i % 7;
-    if (k === 0) w.cmd(host, { type: 'pause' });
-    if (k === 2) w.cmd(host, { type: 'play' });
-    if (k === 4) w.drop(i % 2 ? guest : host);
-    if (k === 5) w.back(i % 2 ? host : guest);
-    w.advance(130);
-    const t = w.latest();
-    assert.ok(t.rev >= rev);
-    rev = t.rev;
-    assert.ok(Number.isFinite(positionAt(t, w.now())));
-    assert.ok(w.hosts().length <= 1);
+// ---- marks are judged by stored times, not by when a tick runs
+
+/** Between ticks, so nothing has run at the mark itself. */
+function offGrid(o: Parameters<typeof party>[0] = {}) {
+  const p = party(o);
+  p.w.advance(100);
+  return p;
+}
+
+test('off the grid: everyone gone, a guest back at 30.1 s before the tick finds the room paused and the role reserved', () => {
+  const { w, host, guest } = offGrid();
+  const p = w.position();
+  w.drop(host, guest);
+  w.advance(30_100);
+  w.back(guest);
+  assert.deepEqual(w.hosts(), []);
+  assert.equal(w.latest().intent, false);
+  near(w.latest().position, p);
+  assert.deepEqual(w.systems(guest), [WAITING_TEXT]);
+  w.back(host);
+  assert.deepEqual(w.hosts(), [host.id]);
+});
+
+test('off the grid: the same with no tick for 45 s', () => {
+  const { w, host, guest } = offGrid();
+  const p = w.position();
+  w.drop(host, guest);
+  w.skip(45_000);
+  w.back(guest);
+  assert.deepEqual(w.hosts(), []);
+  assert.equal(w.latest().intent, false);
+  near(w.latest().position, p);
+});
+
+test('off the grid: a guest connected at 30.0 s who drops 50 ms later was made host', () => {
+  const { w, host, guest } = offGrid();
+  w.drop(host);
+  w.advance(30_050);
+  w.drop(guest);
+  assert.deepEqual(w.hosts(), [guest.id]);
+  w.advance(3000);
+  w.back(guest);
+  w.back(host);
+  assert.deepEqual(w.hosts(), [guest.id]);
+  assert.equal(w.latest().intent, true);
+});
+
+test('off the grid: a host resuming at 30.1 s has lost the role to a connected guest', () => {
+  const { w, host, guest } = offGrid();
+  w.drop(host);
+  w.advance(30_100);
+  w.back(host);
+  assert.deepEqual(w.hosts(), [guest.id]);
+});
+
+test('off the grid: every entry point sees the marks that passed', () => {
+  const ways: [string, (p: ReturnType<typeof offGrid>) => void][] = [
+    ['command', (p) => assert.deepEqual(p.w.cmd(p.guest, { type: 'pause' }), { ok: true })],
+    ['report', (p) => p.w.report(p.guest)],
+    ['handOver', (p) => assert.equal(p.w.room.handOver(p.guest.id, p.guests[1].id), true)],
+    ['leave', (p) => p.w.room.leave(p.guest.id)],
+    ['disconnect', (p) => p.w.drop(p.guests[1])],
+    ['addMember', (p) => p.w.join('New')],
+    ['resume', (p) => p.w.back(p.guests[1])],
+    ['tick', (p) => p.w.room.tick()],
+  ];
+  for (const [name, act] of ways) {
+    const p = offGrid({ guests: [{ name: 'A' }, { name: 'B' }] });
+    p.w.drop(p.host);
+    p.w.skip(40_000);
+    act(p);
+    const expected = name === 'handOver' || name === 'leave' ? p.guests[1].id : p.guest.id;
+    assert.deepEqual(p.w.hosts(), [expected], name);
   }
-  assert.ok(rev > 20);
+  const w = world();
+  const host = w.join('H');
+  const guest = w.join('G');
+  w.drop(host);
+  w.skip(40_000);
+  assert.equal(w.room.start(guest.id), true, 'start');
+});
+
+test('off the grid: a late settle pauses at the moment of the mark, not at its own', () => {
+  const { w, host } = offGrid({ guests: [{ name: 'Net', home: false }] });
+  const p = w.position();
+  w.drop(host);
+  w.skip(90_000);
+  w.room.tick();
+  near(w.latest().position, p + 30 + LEAD_MIN / 1000);
+  assert.equal(w.latest().at, w.now() - 60_000 + LEAD_MIN);
+});
+
+test('off the grid: marks that passed together are processed in time order', () => {
+  // Host mark at 30 s promotes the guest; it then drops unseen by a tick and the room is empty from 40 s.
+  const { w, host, guest } = offGrid();
+  w.drop(host);
+  w.skip(40_000);
+  const p = w.position();
+  w.drop(guest);
+  w.skip(9 * MIN);
+  w.back(host);
+  assert.deepEqual(w.hosts(), [], 'reserved for the guest, host since 30 s');
+  near(w.latest().position, p);
+  w.back(guest);
+  assert.deepEqual(w.hosts(), [guest.id]);
+});
+
+test('off the grid: the last token is counted from when it ended, not from the late settle', () => {
+  const { w, host, guest } = party();
+  w.drop(guest);
+  w.skip(9 * MIN + 45_000);
+  w.room.leave(host.id);
+  w.skip(MIN);
+  assert.equal(w.room.isExpired(), true);
+});
+
+test('off the grid: a late pause uses the lead of its own moment', () => {
+  const { w, host, guest: net } = party({ guests: [{ name: 'Net', home: false }] });
+  w.drop(host);
+  w.skip(29_000);
+  w.report(net, { rtt: 700 });
+  w.skip(21_000);
+  w.room.tick();
+  assert.equal(w.latest().intent, false);
+  assert.equal(w.latest().at, w.now() - 20_000 + 700);
+});
+
+test('a host promoted at the 10 min mark who leaves later starts a new 10 min', () => {
+  const { w, host, guests: [net, b] } = party({ guests: [{ name: 'Net', home: false }, { name: 'B' }] });
+  w.drop(host, net, b);
+  w.advance(MIN);
+  w.back(b);
+  w.back(net);
+  w.advance(9 * MIN);
+  assert.deepEqual(w.hosts(), [b.id]);
+  w.room.leave(b.id);
+  assert.equal(w.room.status, 'started');
+  w.advance(10 * MIN - 250);
+  assert.equal(w.room.status, 'started');
+  w.advance(250);
+  assert.equal(w.room.status, 'ended');
+});
+
+test('an internet member returning after the 10 min of the host ends the party and gets no seat', () => {
+  const { w, host, guest: net } = party({ guests: [{ name: 'Net', home: false }] });
+  w.drop(host);
+  w.advance(20_000);
+  w.drop(net);
+  w.advance(10 * MIN - 10_000);
+  assert.equal(w.room.status, 'started');
+  assert.equal(w.back(net), null);
+  assert.equal(w.room.status, 'ended');
+});
+
+test('a film found to be shorter than where it plays ends in the same tick', () => {
+  const { w, host } = party({ duration: 0 });
+  w.cmd(host, { type: 'seek', to: 20 });
+  w.advance(5000);
+  w.durations.set(7, 22);
+  w.room.tick();
+  assert.equal(w.latest().position, 22);
+  assert.equal(w.latest().intent, false);
+});
+
+// ---- held home seats
+
+test('a held home seat at the 30 s mark of the host: no pause, promoted when it returns', () => {
+  const { w, host, guests: [net, b] } = party({ guests: [{ name: 'Net', home: false }, { name: 'B' }] });
+  w.drop(host);
+  w.advance(29_900);
+  w.drop(b);
+  w.advance(20_000);
+  assert.equal(w.latest().intent, true);
+  assert.deepEqual(w.hosts(), []);
+  assert.deepEqual(w.systems(net), []);
+  w.back(b);
+  assert.deepEqual(w.hosts(), [b.id]);
+  w.advance(MIN);
+  assert.equal(w.latest().intent, true);
+  assert.deepEqual(w.systems(net), []);
+});
+
+test('a held home seat that lapses: open and paused then, with internet members', () => {
+  const { w, host, guests: [net, b] } = party({ guests: [{ name: 'Net', home: false }, { name: 'B' }] });
+  w.drop(host);
+  w.advance(20_000);
+  w.drop(b);
+  w.advance(29_750);
+  assert.equal(w.latest().intent, true);
+  w.advance(250);
+  assert.equal(w.latest().intent, false);
+  assert.deepEqual(w.systems(net), [WAITING_TEXT]);
+  w.back(b);
+  assert.deepEqual(w.hosts(), [b.id], 'open, so the next home member takes it');
+});
+
+test('a held home seat that lapses with nobody connected: reserved for the host', () => {
+  const { w, host, guest } = party();
+  w.drop(host);
+  w.advance(20_000);
+  w.drop(guest);
+  w.advance(15_000);
+  assert.deepEqual(w.hosts(), []);
+  w.advance(15_000);
+  w.back(guest);
+  assert.deepEqual(w.hosts(), [], 'lapsed at 50 s');
+  w.back(host);
+  assert.deepEqual(w.hosts(), [host.id]);
+});
+
+test('undecided and everyone gone: whichever home member returns first in time is host', () => {
+  for (const first of ['guest', 'host'] as const) {
+    const p = party();
+    p.w.drop(p.host);
+    p.w.advance(20_000);
+    p.w.drop(p.guest);
+    p.w.advance(13_000);
+    p.w.back(p[first]);
+    assert.deepEqual(p.w.hosts(), [p[first].id]);
+    assert.equal(p.w.latest().intent, true);
+  }
+});
+
+test('the host leaves while the only home guest refreshes: no pause unless its seat lapses', () => {
+  const setup = () => {
+    const p = party({ guests: [{ name: 'Net', home: false }, { name: 'B' }] });
+    p.w.drop(p.guests[1]);
+    p.w.advance(2000);
+    p.w.room.leave(p.host.id);
+    return p;
+  };
+  const a = setup();
+  assert.equal(a.w.latest().intent, true);
+  a.w.advance(2000);
+  a.w.back(a.guests[1]);
+  assert.deepEqual(a.w.hosts(), [a.guests[1].id]);
+  assert.equal(a.w.latest().intent, true);
+  assert.deepEqual(a.w.systems(a.guest), []);
+
+  const b = setup();
+  b.w.advance(27_750);
+  assert.equal(b.w.latest().intent, true);
+  b.w.advance(250);
+  assert.equal(b.w.latest().intent, false);
+  assert.deepEqual(b.w.systems(b.guest), [WAITING_TEXT]);
+
+  const c = setup();
+  c.w.room.leave(c.guests[1].id);
+  assert.equal(c.w.latest().intent, false, 'the held seat was given up');
+});
+
+test('at 10 min a held home seat keeps the party; it ends when that lapses', () => {
+  const setup = () => {
+    const p = party({ guests: [{ name: 'Net', home: false }, { name: 'B' }] });
+    const [net, b] = p.guests;
+    p.w.drop(p.host, net, b);
+    p.w.advance(MIN);
+    p.w.back(b);
+    p.w.back(net);
+    p.w.advance(9 * MIN - 2000);
+    p.w.drop(b);
+    p.w.advance(5000);
+    return { ...p, b };
+  };
+  const x = setup();
+  assert.equal(x.w.room.status, 'started');
+  assert.deepEqual(x.w.hosts(), []);
+  x.w.back(x.b);
+  assert.deepEqual(x.w.hosts(), [x.b.id]);
+
+  const y = setup();
+  y.w.advance(24_750);
+  assert.equal(y.w.room.status, 'started');
+  y.w.advance(250);
+  assert.equal(y.w.room.status, 'ended');
+});
+
+// ---- rulings
+
+test('lobby: the role is never reserved; the next connected home member gets it at once', () => {
+  const w = world();
+  const h = w.join('H');
+  const net = w.join('Net', false);
+  const g = w.join('G');
+  w.drop(g);
+  w.advance(1000);
+  w.drop(h);
+  w.advance(8000);
+  w.drop(net);
+  w.advance(25_000);            // the host's mark passes with nobody connected, the lobby still lives
+  w.back(g);
+  assert.deepEqual(w.hosts(), [g.id]);
+  assert.equal(w.room.status, 'waiting');
+  w.back(h);
+  assert.deepEqual(w.hosts(), [g.id]);
+  assert.equal(w.room.start(g.id), true);
+});
+
+test('a room without remaining tokens expires 30 s later, started or not', () => {
+  const { w, host, guest } = party();
+  w.room.leave(guest.id);
+  w.advance(MIN);
+  assert.equal(w.room.isExpired(), false);
+  w.room.leave(host.id);
+  w.advance(29_750);
+  assert.equal(w.room.isExpired(), false);
+  w.advance(250);
+  assert.equal(w.room.isExpired(), true);
+  assert.equal(w.room.status, 'ended');
+
+  const p = party();               // counted from the last token, which here dies by age
+  p.w.drop(p.guest);
+  p.w.advance(9 * MIN + 45_000);
+  p.w.room.leave(p.host.id);
+  p.w.advance(44_750);
+  assert.equal(p.w.room.isExpired(), false);
+  p.w.advance(250);
+  assert.equal(p.w.room.isExpired(), true);
+
+  const q = party();
+  q.w.room.leave(q.guest.id);
+  q.w.room.leave(q.host.id);
+  q.w.advance(20_000);
+  const n = q.w.join('New');
+  q.w.advance(MIN);
+  assert.deepEqual(q.w.hosts(), [n.id]);
+  assert.equal(q.w.room.isExpired(), false);
+});
+
+test('isExpired does not need a tick', () => {
+  const { w, host, guest } = party();
+  w.room.leave(guest.id);
+  w.room.leave(host.id);
+  w.skip(29_999);
+  assert.equal(w.room.isExpired(), false);
+  w.skip(1);
+  assert.equal(w.room.isExpired(), true);
+});
+
+test('lead ignores silent, hidden, blocked, cannotPlay and reconnected members', () => {
+  const lead = (p: ReturnType<typeof party>) => {
+    p.w.cmd(p.host, { type: 'seek', to: 5 });
+    return p.w.latest().at - p.w.now();
+  };
+  for (const flag of ['hidden', 'blocked', 'cannotPlay'] as const) {
+    const p = party();
+    p.w.report(p.guest, { rtt: 700, [flag]: true });
+    assert.equal(lead(p), LEAD_MIN, flag);
+  }
+  const heard = party();
+  heard.w.report(heard.guest, { rtt: 700 });
+  heard.w.skip(3000);
+  assert.equal(lead(heard), 700);
+  const silent = party();
+  silent.w.report(silent.guest, { rtt: 700 });
+  silent.w.skip(3001);
+  assert.equal(lead(silent), LEAD_MIN);
+  const back = party();
+  back.w.report(back.guest, { rtt: 700 });
+  back.w.drop(back.guest);
+  back.w.back(back.guest);
+  assert.equal(lead(back), LEAD_MIN);
+  back.w.report(back.guest, { rtt: null as never });
+  assert.equal(lead(back), LEAD_MIN, 'the old rtt is gone');
+  const missing = party();
+  missing.w.report(missing.guest, { rtt: 700 });
+  missing.w.report(missing.guest, { rtt: null as never });
+  assert.equal(lead(missing), 700, 'a report without rtt keeps the last one of this connection');
+});
+
+test('longest present: a released seat that returns starts over, a held one does not', () => {
+  for (const [gone, expected] of [[40_000, 1], [20_000, 0]]) {
+    const { w, host, guests } = party({ guests: [{ name: 'B' }, { name: 'C' }] });
+    w.drop(guests[0]);
+    w.advance(gone);
+    w.back(guests[0]);
+    w.drop(host);
+    w.advance(30_000);
+    assert.deepEqual(w.hosts(), [guests[expected].id]);
+    assert.deepEqual(names(w), ['B', 'C']);
+  }
+});
+
+// ---- random sequences
+
+function random(seed: number) {
+  let s = seed;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** One random action on one random seat. Returns after it was applied; ended rooms refuse. */
+function act(w: W, seats: Seat[], r: () => number) {
+  const x = r();
+  const y = r();
+  const p = seats[Math.floor(y * seats.length)];
+  const q = seats[Math.floor(r() * seats.length)];
+  const to = r() * 130;
+  const home = r() < 0.6;
+  if (!p || (x < 0.08 && seats.length < 6)) {
+    try {
+      seats.push(w.join('n', home));
+    } catch (e) {
+      assert.match(String(e), /party ended/);
+    }
+  } else if (x < 0.32) w.drop(p);
+  else if (x < 0.52) w.back(p);
+  else if (x < 0.55) w.room.leave(p.id);
+  else if (x < 0.60) w.room.handOver(p.id, q.id);
+  else if (x < 0.68) w.room.start(p.id);
+  else if (x < 0.84) w.cmd(p, to < 45 ? { type: 'play' } : to < 60 ? { type: 'pause' } : to < 122 ? { type: 'seek', to } : { type: 'media', mediaId: 7 });
+  else w.report(p, { rtt: to * 4, hidden: !home });
+}
+
+/** Mostly seconds, sometimes most of a minute or several. */
+const gap = (r: () => number) => {
+  const x = r();
+  return Math.floor(r() * (x < 0.5 ? 4000 : x < 0.85 ? 35_000 : x < 0.97 ? 120_000 : 8 * MIN));
+};
+
+test('the same events give the same room whether it ticks every 250 ms, every 4 s or never', () => {
+  const seen = { ended: 0, started: 0, hosts: 0 };
+  for (let seed = 1; seed <= 300; seed++) {
+    const run = (tick: number) => {
+      const r = random(seed);
+      const w = world({ duration: 120, tick });
+      const seats: Seat[] = [];
+      const trace: unknown[] = [];
+      seats.push(w.join('A'), w.join('B', seed % 3 > 0), w.join('C', false));
+      if (seed % 4) w.room.start(seats[0].id); // the others stay a lobby until somebody starts
+      for (let i = 0; i < 60; i++) {
+        w.advance(gap(r));
+        act(w, seats, r);
+        if (i === 59) w.room.tick();
+        const t = w.latest();
+        trace.push({ i, hosts: w.hosts(), status: w.room.status, playing: t.playing, intent: t.intent, rev: t.rev, at: t.at, position: w.position(), members: names(w) });
+      }
+      return trace as { i: number; hosts: string[]; status: string; position: number }[];
+    };
+    const often = run(250);
+    for (const other of [run(4000), run(Infinity)]) {
+      other.forEach((o, i) => {
+        near(o.position, often[i].position, 0.001);
+        assert.deepEqual({ ...o, position: 0 }, { ...often[i], position: 0 }, `seed ${seed}`);
+      });
+    }
+    if (often[often.length - 1].status === 'ended') seen.ended++;
+    if (often.some((o) => o.status === 'started')) seen.started++;
+    if (new Set(often.map((o) => o.hosts[0])).size > 2) seen.hosts++;
+  }
+  assert.ok(seen.started > 200 && seen.ended > 20 && seen.hosts > 50, JSON.stringify(seen));
+});
+
+test('random actions: roles, emptiness, rev and position stay consistent', () => {
+  interface Inside {
+    hostState: string; hostId: string | null;
+    seats: { emptiedAt: number | null; connected(): { home: boolean }[]; byId(id: string): { home: boolean } | undefined };
+  }
+  let checks = 0;
+  for (let seed = 1; seed <= 500; seed++) {
+    const r = random(seed * 7919);
+    const w = world({ duration: r() < 0.5 ? 0 : 120 });
+    const seats = [w.join('A')];
+    if (seed % 4) w.room.start(seats[0].id);
+    let rev = 0;
+    for (let i = 0; i < 100 && w.room.status !== 'ended'; i++) {
+      if (r() < 0.02) w.durations.set(7, 100);
+      act(w, seats, r);
+      for (const step of [0, 1]) {
+        if (step) w.advance(gap(r));
+        if ((w.room.status as string) === 'ended') break;
+        const inside = w.room as unknown as Inside;
+        const connected = inside.seats.connected();
+        const where = `seed ${seed} action ${i}`;
+        if (inside.hostState === 'held') {
+          assert.equal(inside.seats.byId(inside.hostId ?? '')?.home, true, where);
+          assert.deepEqual(w.hosts(), [inside.hostId], where);
+        } else {
+          assert.deepEqual(w.hosts(), [], where);
+          if (inside.hostState !== 'reserved') assert.ok(!connected.some((m) => m.home), where);
+        }
+        assert.equal(inside.seats.emptiedAt === null, connected.length > 0, where);
+        const t = w.latest();
+        assert.ok(t.rev >= rev, where);
+        rev = t.rev;
+        assert.ok(Number.isFinite(t.position) && Number.isFinite(t.at) && Number.isFinite(w.position()) && w.position() >= 0, where);
+        const steps = w.timelines();
+        for (let j = 1; j < steps.length; j++) assert.ok(steps[j].at > steps[j - 1].at, where);
+        checks++;
+      }
+    }
+  }
+  assert.ok(checks > 10_000, String(checks));
 });

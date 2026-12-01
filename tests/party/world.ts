@@ -1,4 +1,4 @@
-// A room with a fake clock and collected emits. `advance` ticks every 250 ms, as the server does.
+// A room with a fake clock and collected emits. `advance` ticks every 250 ms, as the server does, or every `tick` ms.
 import { PartyRoom } from '../../lib/party/room';
 import { positionAt } from '../../lib/party/timeline';
 import type { Command, PublicMember, Report, Timeline } from '../../lib/party/protocol';
@@ -10,12 +10,13 @@ export const WAITING_TEXT = 'Waiting for the host';
 export interface Emit { at: number; to: string; event: string; data: unknown; json: string }
 export interface Seat { id: string; token: string; socket: string }
 
-export interface WorldOptions { mediaId?: number; startPosition?: number; duration?: number }
+export interface WorldOptions { mediaId?: number; startPosition?: number; duration?: number; tick?: number }
 
 export function world(o: WorldOptions = {}) {
   const mediaId = o.mediaId ?? 7;
   let now = START;
-  let nextTick = START + TICK;
+  const tick = o.tick ?? TICK;
+  let nextTick = START + tick;
   let tokens = 0;
   let sockets = 0;
   let commands = 0;
@@ -31,12 +32,12 @@ export function world(o: WorldOptions = {}) {
   const w = {
     room, emits, durations,
     now: () => now,
-    /** Moves time with a tick every 250 ms, so a tick falls exactly on every multiple. */
+    /** Moves time with its ticks, so a tick falls exactly on every multiple. */
     advance(ms: number) {
       const end = now + ms;
       while (nextTick <= end) {
         now = nextTick;
-        nextTick += TICK;
+        nextTick += tick;
         room.tick();
       }
       now = end;
