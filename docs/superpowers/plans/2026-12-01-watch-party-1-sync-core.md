@@ -16,11 +16,11 @@
 - **Compiled files shadow sources.** Next resolves `./x.js` before `./x.ts`; `tsx` the opposite. `lib/party/**/*.js` is gitignored and must not exist during `next build`/`next dev`. Do not edit a `lib/*.ts` that has a tracked `.js` twin without regenerating the twin.
 - `lib/party/*.ts` imports only `lib/party/` and types, except `server.ts` (socket.io) and `session.ts` (socket.io-client). No file extensions in imports.
 - Time is a parameter or injected `now()`. Positions are seconds of movie time; times are ms. `0` is a valid position.
-- Numbers (constants in `protocol.ts`): lead 150-1000 ms; broadcast 2 s; clock 8 pings, then every 10 s, best of 16; drift check 250 ms; heartbeat report 1 s; gather limit 5 s, start/media load limit 15 s, total waiting 10 s per 60 s; ready = 2 s buffered and within 0.15 s; stall 1 s; catching up 60 s, permanent after 3 in 5 min; silent 3 s = inactive; client offline after 5 s without a timeline; coast 10 s; seat 30 s; host reclaim and started-room lifetime 10 min; scrub 250 ms; engine `pingInterval` 5000, `pingTimeout` 5000.
+- Numbers (constants in `protocol.ts`): lead 150-1000 ms; broadcast 2 s; clock 8 pings, then every 10 s, best of 16; drift check 250 ms; heartbeat report 1 s; gather limit 5 s, start/media load limit 15 s, **stall** waiting at most 10 s per 60 s (start, media, seek and play waits are not budgeted); ready = 2 s buffered and within 0.15 s; stall 1 s; catching up 60 s, permanent after 3 in 5 min; silent 3 s = inactive; client offline after 5 s without a timeline **while holding a seat**, counted from the last timeline, seat or resume reply; coast 10 s; seat hidden and role released after 30 s; token valid, host reclaim and started-room lifetime 10 min; emptied room pauses after 30 s; scrub 250 ms; engine `pingInterval` 5000, `pingTimeout` 5000.
 - Targets on PC: drift within 0.1 s for 95% of settled samples, pause everywhere within 0.3 s, resume after a seek within 2 s.
 - Guests open `http://192.168…`, not a secure context: no `crypto.randomUUID`, `crypto.subtle` or unguarded `navigator.clipboard` in client code.
 - **Party playback is direct play only in this plan.** Do not touch the HLS route.
-- All tests are headless. Rig servers use their own port, `VIDLOCK_DATA_PATH` and `TMPDIR`; never port 2886, `data/`, or the repository's `.next`.
+- All tests are headless. Rig servers and rig builds (`.rig/app`) use their own port, `VIDLOCK_DATA_PATH` and `TMPDIR`; never port 2886, `data/`, or the repository's `.next`.
 - No browser, server or ffmpeg outlives its test, including on SIGTERM, timeout or crash.
 - Before every commit: `npx tsc --noEmit -p tsconfig.json`, `npx tsc --noEmit -p tsconfig.electron.json`, `npm run test:party`. Nothing is pushed; nothing goes to `main`.
 
@@ -62,6 +62,7 @@
 - `launch(origin, { init, clockSkewMs, autoplay })` page driver (from `application/tests/new-webos/harness.mjs`) plus `freeze()`, `resume()`.
 - `screenPosition(page): { at, position }` from the canvas at a `requestVideoFrameCallback`; `observe(origin, code)`: a socket client giving the room timeline; `errorAgainst(timeline, sample)` in seconds.
 
+- [ ] **Step 0: Base.** `git merge-base --is-ancestor fix/webos-new-build HEAD` succeeds and `application/tests/new-webos/real-server.test.mjs` exists; otherwise stop and report.
 - [ ] **Step 1: Tests in `rig.test.mjs`**: frame 350 read at 7.0 s; a page 1 s behind measures 1.00 ± 0.03; two pages on one frame measure 0; bitrate of the 4000 kbps clip is 3800-4300; proxy delay 100 ms gives 200-260 ms round trip; **60% throttle applied after load produces a `waiting` event within 60 s**; blackhole 10 s passes no byte and closes no socket; SIGTERM to a child that launched a browser and server leaves neither; `.next` mtime is unchanged by a rig build
 - [ ] **Step 2: Run** `node --test tests/party/rig/rig.test.mjs` — FAIL, modules missing
 - [ ] **Step 3: Implement**; scripts `"test:party": "tsx --test tests/party/*.test.ts"`, `"test:party:rig": "node --test --test-concurrency=1 tests/party/rig/*.test.mjs"`, and `clean:party` (delete `lib/party/*.js`) as `predev`, `prebuild`, `prestart`
@@ -101,7 +102,7 @@ export class TimelineQueue { accept(t: Timeline): boolean; active(now: number): 
   - `nextAt` never precedes a pending `at`; lead clamps (`[]` 150, `[20,400]` 400, `[5000]` 1000)
   - **queue keeps every pending step**: rev 5 playing, rev 6 pause at 3000, rev 7 play at 3300, all accepted by 2900: active at 2950 is 5, at 3100 is 6, at 3400 is 7; `nextChangeAfter(2950) === 3000`
   - equal `at`: higher rev wins; lower or equal rev than accepted is refused; `reset()` accepts rev 1 again
-  - a repeat broadcast of the same rev only refreshes `serverTime`
+  - a repeat broadcast of the same rev only refreshes `serverTime`; duration changes always come with a new rev
 - [ ] **Step 2: Run** `npm run test:party` — FAIL
 - [ ] **Step 3: Implement**
 - [ ] **Step 4: Run** — PASS
@@ -113,7 +114,7 @@ export class TimelineQueue { accept(t: Timeline): boolean; active(now: number): 
 
 **Interfaces — Produces:** `class ServerClock { add(sent: number, server: number, received: number): void; now(mono: number): number | null; rtt(): number | null; reset(): void; suspicious(mono: number, wall: number): boolean; contradicts(mono: number, serverTime: number): boolean }`. `mono` is `performance.now()`, `wall` is `Date.now()`.
 
-- [ ] **Step 1: Tests**: no samples is `null`; 100 ms symmetric trip with the server 5000 ms ahead is within 1 ms; a 900 ms asymmetric sample does not move a 20 ms one; the 17th evicts the first; `reset` is `null`; `suspicious` when `mono` jumps over 2000 ms between calls, **and when `wall` advances over 1000 ms more than `mono`** (sleep with `performance.now()` stopped), but not for a 1 h wall jump seen twice in a row (reported once); `contradicts` when a broadcast's `serverTime` is over rtt + 300 ms away
+- [ ] **Step 1: Tests**: no samples is `null`; 100 ms symmetric trip with the server 5000 ms ahead is within 1 ms; a 900 ms asymmetric sample does not move a 20 ms one; the 17th evicts the first; `reset` is `null`; `suspicious` when `mono` jumps over 2000 ms between calls, **and when `wall` advances over 1000 ms more than `mono`** (sleep with `performance.now()` stopped), but not for a 1 h wall jump seen twice in a row (reported once); `contradicts` only when `serverTime` is **ahead** of `now()` by over 300 ms (delay cannot cause that): broadcasts arriving 2 s late never contradict, one 2 s ahead does
 - [ ] **Step 2: Run** — FAIL
 - [ ] **Step 3: Implement**
 - [ ] **Step 4: Run** — PASS
@@ -131,7 +132,7 @@ export class PartyRoom {
   constructor(code: string, mediaId: number, startPosition: number, deps: RoomDeps);
   status: 'waiting' | 'started' | 'ended';
   addMember(name: string, socketId: string, home: boolean): { memberId: string; token: string };
-  resume(token: string, socketId: string): { memberId: string; replacedSocketId: string | null } | null;
+  resume(token: string, socketId: string): { memberId: string; replacedSocketId: string | null } | null; // null = noSeat
   disconnect(socketId: string): void; leave(memberId: string): void;
   start(memberId: string): boolean;
   command(memberId: string, commandId: string, c: Command): { ok: boolean; error?: 'notHost' | 'invalid' };
@@ -149,10 +150,13 @@ export interface JoinRequest { requestId: string; name: string }
   - play, pause, play 300 ms apart all apply in order
   - names grant nothing; duplicates become `Sam 2`
   - host disconnect and resume at 29 s keeps the role; playback position advanced meanwhile
-  - at 30 s the longest-present connected **home** member becomes host; none: timeline paused, `Waiting for the host`, reclaim within 10 min, then `ended`
+  - at 30 s the longest-present connected **home** member becomes host; only internet members left: paused, `Waiting for the host`, reclaim within 10 min, then `ended`
+  - **a token works for 10 min after disconnect**: guest back at 40 s and at 2 min gets the same member; after 30 s the member is only missing from lists, waiting and role
   - a replaced host returns as guest; `handOver` to internet or disconnected is false
   - **disconnect of a replaced socket does not mark the seat away**
-  - lobby empty 30 s expires; started room with everyone gone expires after 10 min, and the host resuming at 9 min keeps host and the position, paused since everyone left
+  - lobby empty 30 s expires; started room with everyone gone expires after 10 min
+  - everyone gone 12 s: still playing on return, no press needed. Gone over 30 s: paused at the position where the last member left, role reserved for the host; a guest returning first sees `Waiting for the host` and is not promoted; host at 9 min is still host
+  - `durationOf` 0 means no clamp and no end; when it becomes known, `tick` emits a new rev; a 44 min guess never exists
   - the timeline stops at the duration from `tick`; guests whose `ended` is true are not stalled
   - `timeline` is emitted on change and every 2 s, paused too
 - [ ] **Step 2: Run** — FAIL
@@ -164,7 +168,7 @@ export interface JoinRequest { requestId: string; name: string }
 
 **Files:** Create `lib/party/gathering.ts`; Modify `lib/party/room.ts`; Test `tests/party/gathering.test.ts`
 
-**Interfaces — Produces:** `class Gathering { begin(now, rev, kind: 'start' | 'seek' | 'play' | 'stall', expected: string[]): void; cancel(): void; evaluate(now, members, timeline): 'waiting' | 'done'; canWaitForStall(memberId, now): boolean; status(memberId): MemberStatus }`. Ready: report `rev` and `mediaId` equal the timeline's, `loaded`, not stalled, `buffered >= 2` (or within 2 s of the end), within 0.15 s of the position. Active: connected, reported within 3 s, not hidden, blocked, cannotPlay or catching up, loaded or expected.
+**Interfaces — Produces:** `class Gathering { begin(now, rev, kind: 'start' | 'seek' | 'play' | 'stall', expected: string[]): void; cancel(): void; evaluate(now, members, timeline): 'waiting' | 'done'; canWaitForStall(memberId, now): boolean; status(memberId): MemberStatus }`. Ready: report `rev` and `mediaId` equal the timeline's, `loaded`, not stalled, `buffered >= 2` (or within 2 s of the end), within 0.15 s of the position. Active: connected, reported within 3 s, loaded, not hidden, blocked, cannotPlay or catching up. An **expected** member (present at start or media) is active without a report and without being loaded until its first loaded report for this `mediaId`, or 15 s.
 
 - [ ] **Step 1: Tests**
   - **start waits for members still loading**: host ready 1.5 s, guest 4 s: plays after 4 s from position 0; nobody ready: plays at 15 s; someone joining at 2 s is not waited for
@@ -173,10 +177,12 @@ export interface JoinRequest { requestId: string; name: string }
   - seek while paused does not gather; **a later Play gathers if a member is not ready**
   - 5 s limit marks the laggard catching up; hidden, blocked, cannotPlay, silent 3 s and disconnected are skipped; all skipped plays on the next tick
   - pause while gathering: `intent` false, never resumes; play while gathering keeps gathering; seek while gathering restarts with the same intent; `continue` ends it
-  - **60% member**: stalls every 5 s for 5 simulated minutes: at most 2 gathers per 60 s, total waiting at most 10 s per 60 s, others play on, member `catchingUp`
+  - **60% member**: stalls every 5 s for 5 simulated minutes: at most 2 gathers per 60 s, total stall waiting at most 10 s per 60 s, others play on, member `catchingUp`
+  - a 12 s start wait followed by a seek at 20 s still waits for the seek; 50 presses in a row: the last seek still waits
   - three marks in 5 min are permanent until `waitForAll`
-  - a tick arriving 3 s late extends the deadlines by the gap
-  - fuzz, seeds 1-50, 2000 steps each: rev never falls; position finite and in range; no single `rev` gathers over 15.25 s at start/media or 5.25 s otherwise; at most one host; `intent` equals the last accepted play/pause/end
+  - a tick arriving 4 s late shifts deadlines **and every `lastReportAt`** by the gap: nobody becomes silent
+  - a member whose reports freeze 5 s while loading the next title is still waited for
+  - fuzz, seeds 1-50, 2000 steps each: rev never falls; position finite and in range; no single `rev` gathers over 15.25 s at start/media or 5.25 s otherwise; at most one host; `intent` equals the last accepted play, pause, end or system pause (no home host, emptied room)
 - [ ] **Step 2: Run** — FAIL
 - [ ] **Step 3: Implement**
 - [ ] **Step 4: Run** — PASS
@@ -205,8 +211,8 @@ The controller evaluates the queue at `serverNow() + delayMs`. It arms a timer f
   - **a newer rev supersedes a running seek or hold**
   - paused position corrected once when over 0.05 off, then left alone
   - play rejected with `NotAllowedError`: `blocked`, no retry until `unblock`; `AbortError`: retried at 100, 200, 400 ms until it matches
-  - never plays within 0.5 s of its own end while `ended`
-  - no jump into unbuffered video while stalled; backoff 2, 4, 8, 16 s, reset after 10 s in sync
+  - once `ended`, ignores targets at or beyond its own duration (no play, no jump) and follows targets before it
+  - drift corrections **within one rev while playing**: no jump into unbuffered video while stalled; backoff 2, 4, 8, 16 s, reset after 10 s in sync. **A new rev always seeks**, stalled or not: stall gather 1.15 s ahead, and a host seek to 3000 during a stall
   - adapter `mediaId` differing from the timeline: no actions, report `loaded: false`
   - `delayMs` 200: at a timeline paused at 12.0 the target is 12.0; while playing it is 0.2 ahead
   - report's `rev` is the **active** rev
@@ -220,9 +226,9 @@ The controller evaluates the queue at `serverNow() + delayMs`. It arms a timer f
 
 **Files:** Create `lib/party/videoAdapter.ts`; Test `tests/party/rig/adapter.test.mjs`
 
-**Interfaces — Produces:** `class VideoAdapter implements PlayerAdapter { constructor(o: { mediaId: number; canChangeRate: boolean }); attach(el: HTMLVideoElement | null): void /* rebinds; safe to call repeatedly */; dispose(): void }`. `cannotPlay`: media error 3 or 4, or loaded 5 s with no decoded audio while audio is expected (`setExpectsAudio(boolean)`). `preservesPitch` on.
+**Interfaces — Produces:** `class VideoAdapter implements PlayerAdapter { constructor(o: { canChangeRate: boolean }); attach(el: HTMLVideoElement | null): void /* rebinds; safe to call repeatedly */; dispose(): void }`. `mediaId()` is parsed from the element's own `src` (`/api/stream?id=`), never passed in; no match is 0. `attach` sets `preload = 'auto'` and `preservesPitch`. `cannotPlay`: media error 3 or 4, or, with `setExpectsAudio(true)`, `webkitAudioDecodedByteCount` still 0 after the position has advanced 3 s unpaused; an unavailable counter means unknown, not `cannotPlay`.
 
-- [ ] **Step 1: Rig tests** (esbuild bundles adapter, controller and queue into a blank page): position matches `screenPosition` within 0.03 s; controller pause lands within 0.05 s of target on screen; 20 random seeks end within 0.1 s; replacing the `<video>` element mid-play keeps working; throttled clip reports `stalled`; an MKV with AC3 sets `cannotPlay`; rate changes are applied and reset
+- [ ] **Step 1: Rig tests** (esbuild bundles adapter, controller and queue into a blank page): position matches `screenPosition` within 0.03 s; controller pause lands within 0.05 s of target on screen; 20 random seeks end within 0.1 s; replacing the `<video>` element mid-play keeps working; throttled clip reports `stalled`; an MKV with AC3 sets `cannotPlay` after 3 s of playing; **AAC paused for 20 s does not**; a paused video reaches 2 s buffered by itself; `mediaId()` follows the `src`; rate changes are applied and reset
 - [ ] **Step 2: Run** — FAIL
 - [ ] **Step 3: Implement**
 - [ ] **Step 4: Run** — PASS
@@ -232,11 +238,11 @@ The controller evaluates the queue at `serverNow() + delayMs`. It arms a timer f
 
 **Files:** Create `lib/party/server.ts`; Modify `server.ts` (one call, plus `pingInterval`/`pingTimeout`); Test `tests/party/socket.test.ts`
 
-**Interfaces — Produces:** `attachParty(io: Server, o: { durationOf(mediaId: number): number; now?(): number }): { rooms: Map<string, PartyRoom>; close(): void }`, everyone `home: true`. Acknowledged with `{ ok, error? }`: `party:ping` → `{ serverTime }`; `party:create` `{ mediaId, name, startPosition, createId }` → seat; `party:info`, `party:list`, `party:join` (or `error: 'pending'`), `party:resume`, `party:command` `{ commandId, command }`, `party:start`, `party:approve`, `party:decline`, `party:cancelJoin`, `party:handOver`, `party:leave`, `party:chat`; unacknowledged `party:report`. Pushed: `party:timeline|members|started|ended|message|joinRequested|joinCancelled|approved|declined|replaced`. Seat: `{ ok, code, token, memberId, snapshot, messages }`. `auth.protocol !== PROTOCOL` gets `error: 'update'`. Old events are untouched here.
+**Interfaces — Produces:** `attachParty(io: Server, o: { durationOf(mediaId: number): number; now?(): number }): { rooms: Map<string, PartyRoom>; close(): void }`, everyone `home: true`. Acknowledged with `{ ok, error? }`: `party:ping` → `{ serverTime }`; `party:create` `{ mediaId, name, startPosition, createId }` → seat; `party:info`, `party:list`, `party:join` (or `error: 'pending'`), `party:resume` (errors `noRoom`, `noSeat`), `party:command` `{ commandId, command }`, `party:start`, `party:approve`, `party:decline`, `party:cancelJoin`, `party:handOver`, `party:leave`, `party:chat`; unacknowledged `party:report`. Pushed: `party:timeline|members|started|ended|message|joinRequested|joinCancelled|approved|declined|replaced`. Seat: `{ ok, code, token, memberId, snapshot, messages }`. `auth.protocol !== PROTOCOL` gets `error: 'update'`. Old events are untouched here.
 
-- [ ] **Step 1: Tests** on real sockets: both members get the same timeline; `at` is 150-1000 ms ahead; killed transport then resume keeps seat and host; second socket with the token replaces the first; create or join while seated leaves the old seat; repeating `createId` returns the same room; knock approve/decline/30 s timeout, and pending knocks survive a host refresh; every event with `undefined`, `null`, a string and no callback leaves the server up; **silent blackhole through `startProxy`: member inactive by 3 s, `reconnecting` by 11 s**; chat limits; process exits by itself after `close()`; old `create-room`/`join-room` still work
+- [ ] **Step 1: Tests** on real sockets: both members get the same timeline; `at` is 150-1000 ms ahead; killed transport then resume keeps seat and host; second socket with the token replaces the first; create or join while seated leaves the old seat; repeating `createId` returns the same room; knock approve at 20 s, decline, 30 s timeout, and pending knocks survive a host refresh; every event with `undefined`, `null`, a string and no callback leaves the server up; **silent blackhole through `startProxy`: member inactive by 3 s, `reconnecting` by 11 s**; chat limits; process exits by itself after `close()`; old `create-room`/`join-room` still work
 - [ ] **Step 2: Run** — FAIL
-- [ ] **Step 3: Implement**; `durationOf` caches per file size and mtime, using async ffprobe started at create, falling back to `runtime * 60`
+- [ ] **Step 3: Implement**; `durationOf` caches per file size and mtime, using async ffprobe started at create, started for a `media` command before it is applied, and 0 until known (stored runtimes are averages and would cut films short)
 - [ ] **Step 4: Run** — PASS
 - [ ] **Step 5: Packaging check**: `npx tsc -p tsconfig.electron.json --outDir <temp>`; `NODE_PATH=<repo>/node_modules node -e "require('<temp>/lib/party/server.js')"`; no `.js` beside sources
 - [ ] **Step 6: Commit** — `feat(party): socket server`
@@ -263,7 +269,9 @@ Key `vidlock_party` in `sessionStorage`. `mustPause`: offline over 10 s, or ende
 - [ ] **Step 1: Tests** against `attachParty`
   - **no packet precedes `party:resume` after a reconnect**; reports are volatile; commands queue with their ids, older than 10 s are dropped, only the newest seek is kept; an unacknowledged command is resent after resume
   - blackhole: offline at 5 s without a timeline, engine force-closed, `mustPause` at 15 s, back in sync after return
-  - clock reset on every reconnect, on `suspicious`, on `contradicts`, on `visibilitychange` and `online`
+  - clock reset on every reconnect, on `suspicious` and on `contradicts`; `visibilitychange` and `online` re-ping without reset
+  - **no seat (join page, pending knock) is never closed for lack of timelines**; after a reconnect the 5 s starts again at the resume reply
+  - `noRoom` ends the party; `noSeat` offers to join again
   - sleep with `mono` frozen and `wall` +20 min: re-pings before any timeline is applied
   - server restarted: `ended`, token removed, no retries; `replaced`: no reconnection
   - **leave a room at rev 40, join one at rev 1**: timelines accepted, members, messages and requests cleared
@@ -283,7 +291,8 @@ Key `vidlock_party` in `sessionStorage`. `mustPause`: offline over 10 s, or ende
   - create, lobby, start, play through the real UI: both within 0.1 s; nobody misses the first 0.5 s
   - Space, arrows, scrubbing, media keys and PiP call `onCommand` for the host, do nothing for guests, and never move the video directly; button changes within 50 ms; two quick presses end as pressed
   - host refresh keeps the role; `/watch/CODE` without a seat goes to `/join/CODE`; works on `lanOrigin`
-  - party mode never uses HLS: an AC3 MKV shows `This device can't play this file yet` and is not waited for
+  - party mode never requests `/api/hls`: an AC3 MKV shows `This device can't play this file yet` and is not waited for; a two-audio file plays track 0 and the audio menu is hidden until plan 2
+  - both play within 3 s of both being `loaded`
   - solo playback: play, seek, resume, audio switch and HLS fallback as before
   - speed control and direct/HLS switch are hidden in a party; chat and knock work; voice offers reach only the same room
   - an old client emitting `create-room`, `join-room` or `rejoin-room` gets `{ success: false, error: 'Update the TV app' }`
@@ -305,7 +314,7 @@ Key `vidlock_party` in `sessionStorage`. `mustPause`: offline over 10 s, or ende
   - member dots for every status; `Continue now`, `Wait for everyone`, `Make host` are host-only and work
   - autoplay blocked: `Tap to join playback`, others not held, one tap syncs
   - `ended`, `replaced`, `update` show their own message and a way home
-  - Next episode button in party mode for a series: room kept, everyone on the new file within 0.1 s
+  - Next episode button in party mode for a series: room kept, everyone on the new file within 0.1 s, also with `/api/media` delayed 3 s for one member (nobody reports ready with the old file)
   - delay setting -500..500 ms, step 50, key `vidlock_party_delay`
   - 10 s of party playback renders `MediaPlayer` fewer than 15 times (`window.__renders` with `?rig=1`): time and progress move to a subscribed component
 - [ ] **Step 2: Run** — FAIL
@@ -324,16 +333,16 @@ Error is `screenPosition` against the observed server timeline. A run whose `cpu
   - 50 random presses 50-800 ms apart: final state is the last press
   - blackhole 20 s for a guest, then the host: seat and role kept, in sync 8 s after return
   - host refresh; host gone for good: new host within 30-35 s, playback never stops
-  - 60% throttled guest (**asserts a stall happened**): total room waiting within 10 s per 60 s, others in sync
+  - 60% throttled guest (**asserts a stall happened**): total stall waiting within 10 s per 60 s, others in sync
   - 100 ms each way; 2 s stalls every 15 s (asserted)
   - frozen page 60 s; simulated sleep; wall clock ±5 s and +1 h
-  - duplicated tab; server restart; all members offline 2 min then back
+  - duplicated tab; server restart; all members offline 12 s (playing 8 s after return, no press) and 2 min (all seats back, host resumes); knock approved after 20 s
   - end of movie with one shorter file: everyone stopped, no restart for 20 s
   - four members; a joiner mid-movie; second party without reload; guest on `lanOrigin`
 - [ ] **Step 2: Run** `npm run test:party:rig`. Each cause is fixed in its module with a unit test.
 - [ ] **Step 3: Soak** `node tests/party/rig/soak.mjs --minutes 30`: 3 members, 20 min clip, host seeks to 0 before the end, random drop, stall or command every 20-60 s. Pass: 95% of settled samples within 0.1 s; never over 1 s for longer than 5 s; no page error; server memory growth under 50 MB after 5 min; no ffmpeg process at all.
 - [ ] **Step 4: Record** before/after in `watch-party-baseline.md`, with every failure met on the way.
-- [ ] **Step 5: Everything, headless**: `npm run test:party`, `npm run test:party:rig`, both `tsc`, `npm run build`, and `cd application/new-webos-tools && npm test`, whose `real-server.test.mjs` covers `npm run start` and the TV app's `index.html` from disk. All pass, nothing skipped, nothing left running.
-- [ ] **Step 6: Commit** — `test(party): reliability gate`; then merge this branch into `integration/watch-party` with `--no-ff` and repeat step 5 there.
+- [ ] **Step 5: Everything, headless**: `npm run test:party`, `npm run test:party:rig`, both `tsc`, `npm run build` **inside `.rig/app`**, and, with `VIDLOCK_ROOT=$PWD/.rig/app`, `cd application/new-webos-tools && npm test`, whose `real-server.test.mjs` covers `npm run start` and the TV app's `index.html` from disk. All pass, nothing skipped, nothing left running.
+- [ ] **Step 6: Commit** — `test(party): reliability gate`; then merge this branch into the existing `integration/watch-party` with `--no-ff` and repeat step 5 there.
 
 Until plan 2: files a device cannot play directly are not available in parties. Until plan 3: no party on any TV. `main` stays as it is until plan 2 passes.
