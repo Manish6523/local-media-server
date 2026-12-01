@@ -1218,6 +1218,31 @@ test('a film that cannot be had at the moment is not loaded, also while a seek i
   assert.ok(seek < 3002, `aimed ${seek}`);
 });
 
+test('a film that can be had again is placed at once, whatever was tried before', async () => {
+  for (const isSeeking of [true, false]) {
+    const w = await playing();
+    let failed = false;
+    Object.assign(w.player, { failed: () => failed });
+    if (isSeeking) {
+      w.player.seekCost = 1e9;
+      w.send({ playing: true, position: 2000 });
+      await w.checked(500);
+    }
+    failed = true;
+    w.player.unload();
+    await w.checked(20_000);
+    w.player.clear();
+    failed = false;
+    w.player.seekCost = 0;
+    w.player.load();
+    await w.advance(50);
+    assert.equal(w.seeks().length, 1);
+    await w.checked(1000);
+    assert.equal(w.seeks().length, 1);
+    assert.ok(Math.abs(w.controller.drift()!) < 0.05, `${w.controller.drift()}`);
+  }
+});
+
 test('a film reloaded while paused is placed again', async () => {
   const w = setup({ checks: true });
   w.send({ position: 40 });

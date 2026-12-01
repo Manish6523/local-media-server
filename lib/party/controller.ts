@@ -110,6 +110,8 @@ export class SyncController {
   private media: number | null = null;
   private everLoaded = false;
   private wasLoaded = false;
+  /** The film could not be had, and has not loaded since. */
+  private wasLost = false;
   /** NaN: unknown. */
   private rate = 1;
   private rateEnd: unknown = null;
@@ -556,7 +558,7 @@ export class SyncController {
       this.isBlocked = false;
       this.placed = null;
     }
-    if (this.seek && (isGap || adapter.failed?.())) this.seek.clean = false;
+    if (this.seek && isGap) this.seek.clean = false;
     if (this.starting && isGap) this.starting.clean = false;
     this.observeSettling(now, isGap);
     this.observeSeek(now);
@@ -570,13 +572,15 @@ export class SyncController {
     if (id !== this.media) {
       if (this.media !== null) this.rate = NaN;
       this.media = id;
-      this.everLoaded = this.wasLoaded = false;
+      this.everLoaded = this.wasLoaded = this.wasLost = false;
       this.seek = this.starting = this.settling = null;
       this.fresh = true;
       this.placed = null;
       this.clear('rateEnd');
     }
+    if (this.o.adapter.failed?.()) this.wasLost = true;
     const loaded = this.isLoaded();
+    if (loaded && this.wasLost) this.foundAgain();
     if (loaded && !this.wasLoaded) this.fresh = true;
     if (loaded && !this.wasLoaded && !this.seek) { // loaded again: it may be anywhere
       this.tries = 0;
@@ -584,6 +588,14 @@ export class SyncController {
     }
     this.wasLoaded = loaded;
     if (loaded) this.everLoaded = true;
+  }
+
+  /** What was tried while it was lost counts for nothing, and it is wherever it happens to be. */
+  private foundAgain(): void {
+    this.wasLost = false;
+    this.seek = this.starting = this.settling = null;
+    this.placed = null;
+    this.drifting.newRev();
   }
 
   private observeSeek(now: number): void {
