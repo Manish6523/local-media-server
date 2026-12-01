@@ -538,12 +538,14 @@ test('the same party in a second tab: the first says so, and can take it back', 
   await R.close(tab);
 });
 
-const VOICE = {
+for (const name of ['TURN_USERNAME', 'TURN_CREDENTIAL']) delete process.env[name];
+/** `ice`: in place of what the server says. */
+const voice = (ice) => ({
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
-  // No relay servers on the internet. Every connection and every microphone is kept, to see that sound really comes and really ends.
+  // Every connection and every microphone is kept, to see that sound really comes and really ends.
   init: `;(() => {
-    const ask = window.fetch;
-    window.fetch = (url, o) => (String(url).includes('/api/turn-config') ? Promise.resolve(new Response('{"iceServers":[]}')) : ask(url, o));
+    const ask = window.fetch, ice = ${JSON.stringify(ice ?? null)};
+    if (ice) window.fetch = (url, o) => (String(url).includes('/api/turn-config') ? Promise.resolve(new Response(JSON.stringify(ice))) : ask(url, o));
     const Real = RTCPeerConnection;
     Object.assign(window.rig, { peers: [], mics: [], micDelay: 0 });
     window.RTCPeerConnection = class extends Real { constructor(...a) { super(...a); window.rig.peers.push(this); } };
@@ -555,7 +557,8 @@ const VOICE = {
       return s;
     };
   })();`,
-};
+});
+const VOICE = voice({ iceServers: [] });
 const connected = "window.rig.peers.filter((x) => x.connectionState === 'connected').length";
 const liveMics = "window.rig.mics.filter((s) => s.getTracks().some((t) => t.readyState === 'live')).length";
 
@@ -602,6 +605,20 @@ test('voice: both join at the same moment, and after both dropped: they hear eac
   await sleep(1000);
   for (const page of p.all) assert.equal(await page.eval(connected), 1);
   await R.end(p);
+});
+
+test('voice without relay servers: as the server says, and when it names one without its password', T(240_000), async () => {
+  const config = await (await fetch(`${(await R.rig()).origin}/api/turn-config`)).json();
+  assert.ok(config.iceServers.length > 0 && config.iceServers.every((x) => x.urls.startsWith('stun:')), JSON.stringify(config));
+  const half = { iceServers: [{ urls: 'turn:127.0.0.1:9', username: '', credential: '' }, { urls: ['turns:127.0.0.1:9'], username: 'x' }, { urls: 'stun:127.0.0.1:9' }, {}, null] };
+  for (const ice of [null, half]) {
+    const p = await R.party(long, { hostPage: await R.page(voice(ice)), guestPages: [await R.page(voice(ice))], watched: false });
+    for (const page of p.all) await page.waitFor(isPlaying, 20_000);
+    for (const page of p.all) await click(page, button('Join Voice Chat'));
+    for (const page of p.all) await page.waitFor(`${says('VOICE ROOM (2)')} && ${connected} === 1`, 10_000);
+    for (const page of p.all) assert.deepEqual(page.errors, []);
+    await R.end(p);
+  }
 });
 
 test('voice: both hear of each other, also after a drop, and it ends with the party', T(180_000), async () => {

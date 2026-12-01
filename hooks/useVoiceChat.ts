@@ -17,6 +17,15 @@ function signal(event: string, data: object = {}): void {
   if (socket.connected) socket.emit(event, data);
 }
 
+/** A browser refuses the whole list for one entry that it cannot use. */
+function usable(servers: unknown): RTCIceServer[] {
+  if (!Array.isArray(servers)) return [];
+  return (servers as (RTCIceServer | null)[]).filter((s): s is RTCIceServer => {
+    const urls = [s?.urls ?? []].flat();
+    return urls.length > 0 && (!urls.some((u) => /^turns?:/.test(u)) || Boolean(s!.username && s!.credential));
+  });
+}
+
 /** `isOnline`: the seat is there and the server knows it. */
 export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
   const [isVoiceEnabled, setIsVoiceEnabled] = useState(false);
@@ -52,7 +61,7 @@ export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
     fetch("/api/turn-config")
       .then((r) => r.json())
       .then((config) => {
-        iceConfigRef.current = config;
+        iceConfigRef.current = { iceServers: usable(config?.iceServers) };
         console.log("[Voice] TURN config loaded");
       })
       .catch((err) => console.error("[Voice] Failed to load TURN config:", err));
