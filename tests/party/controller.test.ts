@@ -45,6 +45,10 @@ function setup(o: SetupOptions = {}) {
     },
     seeks: () => player.of('seek').map((c) => c.value!),
     rates: () => player.of('rate').map((c) => c.value!),
+    /** Time passes with a check every 250 ms. */
+    async checked(ms: number, every = CHECK) {
+      for (let t = 0; t < ms; t += every) { await clock.advance(every); w.controller.check(); }
+    },
     error: () => w.target() - player.position(),
   };
   w.controller = new SyncController({
@@ -53,10 +57,10 @@ function setup(o: SetupOptions = {}) {
   });
   w.controller.onReportChange(() => { w.changes++; });
   if (o.checks ?? false) {
-    clock.timers.set(() => {
+    clock.later(o.phase ?? 0, () => {
       w.controller.check();
       clock.every(() => CHECK + (o.jitter?.() ?? 0), () => w.controller.check());
-    }, o.phase ?? 0);
+    });
   }
   return w;
 }
@@ -345,6 +349,7 @@ test('a hold does not resume over mustPause, another film or stop', async () => 
     for (const clockGone of [false, true]) {
       const w = await playing({ canChangeRate: false });
       for (let i = 0; i < 3; i++) await w.checkAt(-0.4);
+      await w.advance(1); // what the pause caused has been heard
       if (clockGone) w.offset = null;
       end(w);
       await w.advance(2000);
@@ -409,7 +414,7 @@ test('a newer rev supersedes a hold', async () => {
   assert.deepEqual(w.player.calls.map((c) => c.type), ['play']);
 });
 
-test('paused: corrected once when over 0.05 off, then left alone, wherever it lands', async () => {
+test('paused: corrected when over 0.05 off, up to 3 times while over 0.15 off, then left alone', async () => {
   const w = setup({ checks: true, position: 12, seekCost: 100 });
   w.send({ position: 12 });
   await w.advance(1000);
@@ -420,9 +425,14 @@ test('paused: corrected once when over 0.05 off, then left alone, wherever it la
   w.player.seekError = 0.3;
   w.player.place(12.06);
   await w.advance(5000);
-  assert.deepEqual(w.seeks(), [12]);
+  assert.deepEqual(w.seeks(), [12, 12, 12]);
   w.send({ position: 12 }); // a new rev may correct again
-  assert.equal(w.seeks().length, 2);
+  await w.advance(5000);
+  assert.equal(w.seeks().length, 6);
+  w.player.seekError = 0.1; // close enough to be ready
+  w.send({ position: 20 });
+  await w.advance(5000);
+  assert.equal(w.seeks().length, 7);
 });
 
 test('a player that slides on after a pause is brought back', async () => {
@@ -562,33 +572,70 @@ test('stalled: no jump into unbuffered video; into buffered video yes; at once w
 
 test('a seek under way is not corrected', async () => {
   for (const canChangeRate of [true, false]) {
-    const w = await playing({ canChangeRate, checks: true, seekCost: 6000 });
-    w.send({ position: 3000 });
-    await w.advance(5900);
-    assert.equal(w.seeks().length, 1);
-    assert.deepEqual(w.player.of('rate', 'pause'), []);
+    for (const seekKeepsData of [true, false]) {
+      const w = await playing({ canChangeRate, checks: true, seekCost: 6000, seekKeepsData });
+      w.send({ position: 3000 });
+      await w.advance(5900);
+      assert.equal(w.seeks().length, 1);
+      assert.deepEqual(w.player.of('rate', 'pause'), []);
+    }
   }
 });
 
 // ---- costs
 
-test('seek cost: mean of the last 5, at most 8 s, only for seeks while the timeline plays', async () => {
-  const w = setup({ position: 0 });
+test('seek cost: median of the last 5, at most 8 s each, only for seeks while the timeline plays', async () => {
+  const w = setup({ position: 0, checks: true });
   const seekFor = async (cost: number, to: number) => {
     w.player.seekCost = cost;
     w.send({ position: to });
     await w.advance(cost + 1);
   };
-  await seekFor(60_000, 100);
-  w.send({ playing: true, position: 1000 });
-  near(w.seeks()[1], 1008, 0.001, 'cap');
-  w.send({ playing: false, position: 2000 });
-  await w.advance(60_001);
-  w.player.clear();
-  for (let i = 0; i < 5; i++) await seekFor(100 * (i + 1), 3000 + i * 100);
-  assert.deepEqual(w.seeks(), [3000, 3100, 3200, 3300, 3400]);
+  for (const [i, cost] of [7000, 7000, 400, 100, 6000, 300, 5000].entries()) await seekFor(cost, 4000 + i * 100);
+  assert.deepEqual(w.seeks(), [4000, 4100, 4200, 4300, 4400, 4500, 4600]);
   w.send({ playing: true, position: 5000 });
-  near(w.seeks()[5], 5000.3, 0.001, 'mean of 5');
+  near(w.seeks().at(-1)!, 5000.4, 0.001);
+
+  const even = setup({ position: 0, checks: true });
+  even.player.seekCost = 300;
+  even.send({ position: 100 });
+  await even.advance(400);
+  even.player.seekCost = 7000;
+  even.send({ position: 200 });
+  await even.advance(7100);
+  even.send({ playing: true, position: 5000 });
+  near(even.seeks().at(-1)!, 5000.3, 0.001);
+});
+
+test('one 8 s seek does not spoil the next ones', async () => {
+  const w = setup({ position: 0, seekCost: 300, checks: true });
+  w.send({ playing: true });
+  for (let i = 0; i < 4; i++) { await w.advance(4000); w.send({ position: 500 + i * 100 }); }
+  await w.advance(4000);
+  w.player.seekCost = 7900;
+  w.send({ position: 2000 });
+  w.player.seekCost = 300;
+  await w.advance(7900 + 3000);
+  const from = w.clock.time;
+  while (w.clock.time < from + 30_000) {
+    await w.advance(250);
+    assert.ok(Math.abs(w.error()) < 0.1, `${w.error()}`);
+  }
+});
+
+test('not learned from: a seek begun while stalled, across a gap over 2 s, or landing elsewhere', async () => {
+  const bad: ((w: ReturnType<typeof setup>) => Promise<void>)[] = [
+    async (w) => { w.player.forceStalled = true; w.send({ position: 1000 }); w.player.forceStalled = false; await w.checked(1500); },
+    async (w) => { w.player.seekCost = 2200; w.send({ position: 1000 }); await w.advance(2300); },
+    async (w) => { w.player.seekError = 2; w.send({ position: 1000 }); await w.checked(5000); w.player.seekError = 0; },
+  ];
+  for (const [i, spoil] of bad.entries()) {
+    const w = setup({ position: 0, seekCost: 1000 });
+    w.send({});
+    await spoil(w);
+    w.send({ playing: true, position: 3000 });
+    near(w.seeks().at(-1)!, 3000, 0.001, `case ${i}`);
+  }
 });
 
 test('no cost is added before a play that is still to come, nor learned from a seek that failed', async () => {
@@ -601,7 +648,7 @@ test('no cost is added before a play that is still to come, nor learned from a s
   await w.advance(2000);
   const seek = w.player.seek.bind(w.player);
   w.player.seek = () => { throw new Error('not now'); };
-  assert.throws(() => w.send({ position: 4000 }));
+  w.send({ position: 4000 });
   w.player.seek = seek;
   w.controller.check(); // tries again
   near(w.seeks()[2], 4000.5, 0.001);
@@ -773,6 +820,7 @@ test('a player found paused or playing against the timeline is put back at the n
   w.send({ playing: false, position: w.target() });
   w.player.clear();
   w.player.playByUser();
+  await w.advance(1);
   assert.equal(w.player.calls.length, 0);
   w.controller.check();
   assert.deepEqual(w.player.calls.map((c) => c.type), ['pause']);
@@ -923,6 +971,15 @@ test('a film reloaded while paused is placed again', async () => {
   assert.equal(w.seeks().length, 1);
   w.player.load();
   assert.deepEqual(w.seeks(), [40, 40]);
+  w.player.seekError = 0.3;
+  w.send({ position: 60 });
+  await w.advance(5000); // it has given up
+  w.player.seekError = 0;
+  w.player.clear();
+  w.player.unload();
+  w.controller.check();
+  w.player.load();
+  assert.deepEqual(w.seeks(), [60]);
 });
 
 // ---- delay
@@ -1034,6 +1091,17 @@ test('a gathered member is within 0.15 s and says so the moment it lands', async
   assert.deepEqual(heard.map((h) => [h.at, h.ready]), [[at, false], [at + 730, true]]);
 });
 
+test('a gathered member says so when it lands, with little buffered as well', async () => {
+  const w = setup({ position: 0, fill: 0.1, seekCost: 500 });
+  w.player.forceStalled = false;
+  w.send({ position: 1000, gathering: true });
+  const { changes } = w;
+  await w.advance(490);
+  assert.equal(w.changes, changes);
+  await w.advance(20);
+  assert.ok(w.changes > changes);
+});
+
 test('a gathered member that only lacks buffer says so when it has it', async () => {
   const w = setup({ position: 0, fill: 2, seekCost: 100, checks: true });
   w.send({ position: 1000, gathering: true });
@@ -1090,12 +1158,542 @@ test('a player that reports changes from within a call, or throws, does no harm'
   assert.equal(w.seeks().length, 1);
   w.player.seek = () => { throw new Error('not now'); };
   w.send({ playing: false, position: 1800, at: w.now()! + 5000 });
-  assert.equal(w.clock.count > 1, true);
-  assert.throws(() => w.send({ playing: false, position: 1800, at: w.now()! }));
+  assert.equal(w.clock.count, 1);
+  w.send({ playing: false, position: 1800, at: w.now()! });
   w.player.seek = seek;
   w.send({ playing: false, position: 2000, at: w.now()! + 300 });
   await w.advance(1000);
   near(w.player.position(), 2000, 0.001);
+});
+
+// ---- fix round 1
+
+test('I1: after a queue reset the same rev number is new, acted on and reported at once', async () => {
+  for (const isEmptySeen of [true, false]) {
+    const w = setup({ position: 0, checks: true });
+    w.send({ position: 12 });
+    await w.advance(1000);
+    w.queue.reset();
+    if (isEmptySeen) w.controller.wake();
+    const { changes } = w;
+    w.send({ position: 900, gathering: true });
+    assert.deepEqual(w.seeks(), [12, 900]);
+    assert.ok(w.changes > changes);
+    assert.equal(w.controller.report().rev, 1);
+
+    const p = await playing();
+    p.queue.reset();
+    if (isEmptySeen) { p.controller.wake(); assert.equal(p.controller.report().rev, 0); }
+    p.send({ playing: true, position: 900 });
+    assert.deepEqual(p.seeks(), [900]);
+  }
+  // The same step again is still reported: the server may have forgotten.
+  const w = setup({ position: 12 });
+  w.send({ position: 12, at: SERVER });
+  const { changes } = w;
+  w.queue.reset();
+  w.send({ position: 12, at: SERVER });
+  assert.equal(w.changes, changes + 1);
+});
+
+test('I2: no target means rate 1', async () => {
+  const ways: ((w: Awaited<ReturnType<typeof playing>>) => void)[] = [(w) => { w.offset = null; }, (w) => { w.queue.reset(); }];
+  for (const end of ways) {
+    const w = await playing();
+    for (let i = 0; i < 3; i++) await w.checkAt(0.2);
+    end(w);
+    w.controller.check();
+    assert.equal(w.player.rate, 1);
+    assert.equal(w.player.paused(), false);
+  }
+});
+
+test('I2: a rate correction ends by itself after |drift| / |rate - 1|, unless renewed', async () => {
+  for (const sign of [1, -1]) {
+    const w = await playing();
+    for (let i = 0; i < 3; i++) await w.checkAt(0.2 * sign);
+    const from = w.clock.time;
+    await w.advance(10_000); // no more checks
+    assert.deepEqual(w.player.of('rate').map((c) => c.value), [1 + 0.05 * sign, 1]);
+    near(w.player.of('rate')[1].at - from, 4000, 1);
+    near(w.error(), 0, 0.001);
+  }
+  const w = await playing();
+  for (let i = 0; i < 3; i++) await w.checkAt(0.2);
+  await w.advance(3000);
+  w.driftTo(0.2);
+  w.controller.check(); // the same rate, for another 4 s
+  await w.advance(3900);
+  assert.equal(w.player.rate, 1.05);
+  await w.advance(101);
+  assert.equal(w.player.rate, 1);
+  // Checks a minute apart.
+  const slow = await playing();
+  for (let i = 0; i < 2; i++) await slow.checkAt(0.2);
+  await slow.advance(60_000);
+  slow.driftTo(0.2);
+  slow.controller.check();
+  await slow.advance(60_000);
+  near(slow.error(), 0, 0.01);
+});
+
+test('I3: resumes with play latency: after the first two no seek and no rate change', async () => {
+  for (const playLatency of [200, 300]) {
+    for (const canChangeRate of [true, false]) {
+      const w = setup({ position: 50, checks: true, phase: 60, playLatency, seekCost: 400, canChangeRate });
+      w.send({ position: 50 });
+      await w.advance(500);
+      for (let i = 0; i < 10; i++) {
+        if (i === 2) w.player.clear();
+        const at = w.now()! + 400;
+        w.send({ playing: true, at });
+        await w.advance(401);
+        if (i >= 2) near(w.error(), 0, 0.05, `resume ${i}`);
+        await w.advance(11_600);
+        const stop = w.now()! + 400;
+        w.send({ playing: false, position: positionAt(w.queue.latest()!, stop), at: stop });
+        await w.advance(2000);
+      }
+      assert.deepEqual(w.player.of('seek', 'rate'), [], `${playLatency} ${canChangeRate}`);
+      assert.deepEqual(w.player.calls.map((c) => c.type), Array.from({ length: 16 }, (_, i) => (i % 2 ? 'pause' : 'play')));
+    }
+  }
+});
+
+/** Paused and placed at 50, having learned this play latency. */
+async function learned(playLatency: number, o: SetupOptions = {}) {
+  const w = setup({ position: 50, playLatency, ...o });
+  w.send({ position: 50 });
+  w.send({ playing: true });
+  await w.checked(1000 + playLatency);
+  w.send({ playing: false, position: 50 });
+  await w.checked(1000);
+  w.player.clear();
+  return w;
+}
+
+test('I3: the early play: by its cost, at most 400 ms, not before the previous step, not when it is not there', async () => {
+  const early = async (w: Awaited<ReturnType<typeof learned>>, lead: number) => {
+    const at = w.now()! + lead;
+    w.send({ playing: true, at });
+    await w.advance(lead + 1000);
+    return at - SERVER - w.player.of('play')[0].at;
+  };
+  near(await early(await learned(150), 900), 150, 1);
+  near(await early(await learned(900), 900), 400, 1);
+  near(await early(await learned(300), 150), 150, 1); // heard of too late: at once
+  near(await early(await learned(0), 900), 0, 1);
+
+  const w = await learned(300); // a step 100 ms before it
+  const now = w.now()!;
+  w.send({ position: 80, at: now + 500 });
+  w.send({ playing: true, position: 80, at: now + 600 });
+  await w.advance(2000);
+  assert.equal(w.player.of('play')[0].at + SERVER - now, 500);
+  assert.equal(w.player.of('seek').length, 1);
+
+  const off = await learned(300, { seekCost: 5000 }); // still on its way there
+  off.send({ position: 900 });
+  off.send({ playing: true, position: 900, at: off.now()! + 600 });
+  await off.advance(500);
+  assert.deepEqual(off.player.of('play'), []);
+  const away = await learned(300); // it plays on from elsewhere
+  away.send({ playing: true, position: 900, at: away.now()! + 600 });
+  await away.advance(599);
+  assert.deepEqual(away.player.of('play', 'seek'), []);
+});
+
+test('I3: an early play is neither paused nor moved back by checks, and is taken back if the step is', async () => {
+  const w = await learned(300);
+  w.player.playLatency = 50; // quicker than it ever was: ahead of the moment
+  w.send({ playing: true, at: w.now()! + 600 });
+  await w.advance(310);
+  for (let i = 0; i < 25; i++) { await w.advance(10); w.controller.check(); w.player.emit(); }
+  assert.deepEqual(w.player.calls.map((c) => c.type), ['play']);
+  const again = await learned(300);
+  again.send({ playing: true, at: again.now()! + 600 });
+  await again.advance(400);
+  assert.equal(again.player.paused(), false);
+  again.send({ playing: false, position: 50, at: again.now()! + 100 }); // the host was quicker
+  assert.equal(again.player.paused(), true);
+  await again.advance(2000);
+  assert.equal(again.player.of('play').length, 1);
+});
+
+test('I3: a play heard of first, still to come, starts early as well', async () => {
+  const w = await learned(200);
+  w.queue.reset();
+  const at = w.now()! + 700;
+  w.send({ playing: true, position: 50, at });
+  await w.advance(1500);
+  near(at - SERVER - w.player.of('play')[0].at, 200, 1);
+});
+
+test('I3: a play latency beyond 400 ms counts as 400 ms', async () => {
+  const w = await learned(1500);
+  w.send({ playing: true, position: 1000 });
+  near(w.seeks()[0], 1000.4, 0.001);
+});
+
+test('I5: a start that stalled, or across a gap over 2 s, is not learned from', async () => {
+  for (const spoil of ['stall', 'gap', 'nothing']) {
+    const w = setup({ position: 50, playLatency: 1000 });
+    w.send({ position: 50 });
+    w.send({ playing: true });
+    await w.checked(500);
+    w.player.forceStalled = spoil === 'stall' ? true : null;
+    w.controller.check();
+    w.player.forceStalled = null;
+    const emit = w.player.emit.bind(w.player);
+    if (spoil === 'gap') w.player.emit = () => {};
+    await w.checked(2500, spoil === 'gap' ? 2500 : CHECK);
+    w.player.emit = emit;
+    w.send({ playing: false, position: 50 });
+    await w.checked(500);
+    w.send({ playing: true, position: 900 });
+    near(w.seeks().at(-1)!, spoil === 'nothing' ? 900.4 : 900, 0.001, spoil);
+  }
+});
+
+test('I5: a seek of more than 8 s counts as 8 s, and one landing a little off counts', async () => {
+  const w = setup({ position: 0, seekCost: 20_000, seekKeepsData: true });
+  let buffered = 0;
+  w.player.buffered = () => (buffered += 0.01); // it is getting somewhere, so it is left alone
+  w.send({ position: 100 });
+  await w.checked(21_000);
+  w.send({ playing: true, position: 5000 });
+  near(w.seeks().at(-1)!, 5008, 0.001);
+
+  const off = setup({ position: 0, seekCost: 700, seekError: 0.1 });
+  off.send({ position: 100 });
+  await off.checked(1000);
+  off.send({ playing: true, position: 5000 });
+  near(off.seeks().at(-1)!, 5000.7, 0.001);
+});
+
+test('P3: a small paused correction that threw is made at the next check', async () => {
+  const w = setup({ position: 10 });
+  const seek = w.player.seek.bind(w.player);
+  w.player.seek = () => { throw new Error('not now'); };
+  w.send({ position: 10.1 });
+  w.player.seek = seek;
+  w.controller.check();
+  assert.deepEqual(w.seeks(), [10.1]);
+});
+
+test('I6: stalled where it should be: no seek', async () => {
+  const w = setup({ position: 100, duration: 100 });
+  w.send({ playing: true, position: 150, duration: 200 });
+  w.player.forceStalled = true;
+  w.player.forceBuffered = false;
+  w.player.ended = () => false;
+  w.player.paused = () => false;
+  await w.checked(30_000);
+  assert.deepEqual(w.seeks(), []);
+});
+
+test('I3: a hold is shortened by the play cost, does not cause a jump, and is left out when nothing is left', async () => {
+  for (const playLatency of [200, 300]) {
+    const w = setup({ position: 50, playLatency, canChangeRate: false });
+    w.send({ playing: true, position: 50 });
+    await w.checked(12_000);
+    w.player.clear();
+    for (let i = 0; i < 3; i++) await w.checkAt(-0.6);
+    await w.checked(30_000);
+    const [pause, play] = w.player.calls;
+    near(play.at - pause.at, 600 - playLatency, 1);
+    assert.deepEqual(w.player.calls.map((c) => c.type), ['pause', 'play']);
+    near(w.error(), 0, 0.01);
+    w.player.clear();
+    for (let i = 0; i < 6; i++) await w.checkAt(-(playLatency - 20) / 1000);
+    assert.equal(w.player.calls.length, 0);
+  }
+});
+
+test('I4: a clock or a delay stepping back across a command does not undo it', async () => {
+  for (const back of [5, 50, 300]) {
+    for (const how of ['clock', 'delay'] as const) {
+      const step = async (w: Awaited<ReturnType<typeof playing>>) => {
+        if (how === 'clock') w.offset! -= back;
+        else w.delay -= back;
+        w.controller.wake();
+        await w.checked(2000, 50);
+      };
+      const pause = await playing();
+      pause.send({ playing: false, position: 3000, at: pause.now()! + 200 });
+      await pause.advance(202);
+      await step(pause);
+      assert.deepEqual(pause.player.calls.map((c) => [c.type, c.value]), [['pause', undefined], ['seek', 3000]], `${how} ${back}`);
+
+      const play = setup({ position: 20, checks: true });
+      play.send({ position: 20 });
+      play.send({ playing: true, at: play.now()! + 200 });
+      await play.advance(202);
+      const rev = play.controller.report().rev;
+      await step(play);
+      assert.equal(play.controller.report().rev, rev);
+      assert.deepEqual(play.player.of('pause'), []);
+      assert.equal(play.player.of('play').length, 1);
+      near(play.player.position(), play.target(), 0.25);
+
+      const first = setup({ position: 20 }); // play and wait within one rev
+      first.send({ playing: true, position: 20, at: first.now()! + 200 });
+      await first.advance(202);
+      await step(first);
+      assert.deepEqual(first.player.of('pause'), []);
+    }
+  }
+});
+
+test('I4: a step acted on is held at its own position until its moment', async () => {
+  const w = await playing();
+  w.send({ playing: true, position: 3000, at: w.now()! + 200 });
+  await w.advance(200);
+  w.offset! -= 300;
+  near(w.player.position() + w.controller.drift()!, 3000, 1e-6);
+  await w.advance(400);
+  near(w.player.position() + w.controller.drift()!, 3000.1, 1e-6);
+});
+
+test('I4: the end of the timeline is not undone by a small step back', async () => {
+  const w = setup({ position: 98, duration: 200, checks: true });
+  w.send({ playing: true, position: 98, duration: 100 });
+  await w.advance(2300);
+  w.player.clear();
+  w.offset! -= 500;
+  w.controller.wake();
+  await w.advance(2000);
+  assert.equal(w.player.calls.length, 0);
+});
+
+test('I4: after a queue reset a lower rev is followed', async () => {
+  const w = await playing();
+  for (let i = 0; i < 5; i++) w.send({ position: 1000 + i });
+  w.queue.reset();
+  w.send({ rev: 2, playing: false, position: 10 });
+  assert.equal(w.controller.report().rev, 2);
+  assert.equal(w.player.paused(), true);
+});
+
+test('I6: a stall only a seek can end: one jump after 8 s without progress, then as the backoff allows', async () => {
+  for (const canChangeRate of [true, false]) {
+    const w = await playing({ canChangeRate });
+    w.player.forceStalled = true;
+    w.player.forceBuffered = false;
+    const from = w.clock.time;
+    let at = w.player.position();
+    for (let i = 0; i < 480; i++) {
+      await w.advance(CHECK);
+      w.player.place(at);
+      w.controller.check();
+      if (w.player.position() !== at) at = w.player.position();
+    }
+    const times = w.player.of('seek').map((c) => c.at - from);
+    near(times[0], 8250, 251);
+    assert.ok(times.length >= 4 && times.length <= 12, String(times));
+    for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 8000);
+    near(w.error(), 0, 17);
+  }
+});
+
+test('I6: a stall that moves or fills is left alone', async () => {
+  const w = await playing();
+  w.player.forceStalled = true;
+  w.player.forceBuffered = false;
+  const at = w.player.position();
+  let buffered = 0;
+  w.player.buffered = () => buffered;
+  for (let i = 0; i < 120; i++) {
+    await w.advance(CHECK);
+    w.player.place(at);
+    buffered += 0.02;
+    w.controller.check();
+  }
+  assert.deepEqual(w.seeks(), []);
+});
+
+test('I6: a seek that never ends is made again after 8 s, playing or paused, then under the backoff', async () => {
+  for (const isPlaying of [true, false]) {
+    const w = await playing();
+    w.player.seekCost = 1e9;
+    w.send({ playing: isPlaying, position: 2000 });
+    await w.checked(8250);
+    assert.equal(w.seeks().length, 2);
+    near(w.seeks()[1], isPlaying ? 2008 : 2000, 0.3);
+    await w.checked(60_000);
+    const at = w.player.of('seek').map((c) => c.at);
+    assert.ok(at.length <= 7, String(at));
+    assert.ok(at.at(-1)! - at.at(-2)! >= 16_000);
+    w.player.seekCost = 100;
+    await w.checked(20_000);
+    near(w.error(), 0, 0.3);
+  }
+});
+
+test('I7: a reload during a paused seek is not its success', async () => {
+  const w = setup({ seekCost: 2000, checks: true });
+  w.send({ position: 50 });
+  await w.advance(500);
+  w.player.unload();
+  await w.advance(500);
+  assert.equal(w.controller.report().buffered, 0);
+  w.player.load();
+  await w.advance(4000);
+  near(w.player.position(), 50, 0.001);
+  w.player.seekCost = 100;
+  w.send({ playing: true, position: 100 });
+  near(w.seeks().at(-1)!, 102, 0.001); // only the real seek was learned from
+});
+
+test('I8: a blocked player found playing is not blocked: placed and reported at once', async () => {
+  const w = setup({ checks: true });
+  w.player.rejectWith = 'NotAllowedError';
+  w.send({ playing: true });
+  await w.advance(5000);
+  w.player.rejectWith = null;
+  const { changes } = w;
+  w.player.playByUser();
+  await w.advance(1);
+  assert.equal(w.controller.blocked(), false);
+  assert.ok(w.changes > changes);
+  near(w.error(), 0, 0.01);
+});
+
+test('P1: unblock while paused or not ready primes: played and paused in the gesture, never heard', async () => {
+  const blocked = async (o: SetupOptions = {}) => {
+    const w = setup({ checks: true, ...o });
+    w.player.rejectWith = 'NotAllowedError';
+    w.send({ playing: true });
+    await w.advance(1000);
+    assert.equal(w.controller.blocked(), true);
+    w.player.rejectWith = null;
+    return w;
+  };
+  const paused = await blocked();
+  paused.send({ playing: false, position: 1 });
+  await paused.advance(100);
+  const noClock = await blocked();
+  noClock.offset = null;
+  const other = await blocked();
+  other.player.id = 8;
+  for (const w of [paused, noClock, other]) {
+    w.player.clear();
+    w.controller.unblock();
+    assert.deepEqual(w.player.calls.map((c) => c.type), ['play', 'pause']);
+    assert.deepEqual(w.player.mutes, [true, false]);
+    await w.advance(3000);
+    assert.equal(w.player.heard, 0);
+    assert.equal(w.player.paused(), true);
+    assert.equal(w.controller.blocked(), false);
+    assert.equal(w.player.of('play').length, 1);
+  }
+  const plain = await blocked(); // an adapter without muting, that throws
+  plain.send({ playing: false, position: 1 });
+  (plain.player as { setMuted?: unknown }).setMuted = undefined;
+  plain.player.play = () => { throw new Error('no'); };
+  plain.controller.unblock();
+  assert.equal(plain.controller.blocked(), false);
+
+  const wants = await blocked();
+  wants.player.clear();
+  wants.controller.unblock();
+  assert.deepEqual(wants.player.of('play', 'pause').map((c) => c.type), ['play']);
+  assert.deepEqual(wants.player.mutes, []);
+  const must = await blocked();
+  must.mustPause = true;
+  must.player.clear();
+  must.controller.unblock();
+  assert.equal(must.player.of('play').length, 0);
+});
+
+test('P2: a new rev ends a rate correction; another film starts from rate 1 whatever was set before', async () => {
+  const w = await playing();
+  for (let i = 0; i < 3; i++) await w.checkAt(0.2);
+  w.send({ position: w.target(), duration: 7000 });
+  assert.equal(w.player.rate, 1);
+  w.player.id = 8; // a new element with a rate of its own
+  w.player.rate = 1.5;
+  w.send({ mediaId: 8, position: 0 });
+  assert.equal(w.player.rate, 1);
+  const tv = await playing({ canChangeRate: false });
+  tv.player.id = 8;
+  tv.send({ mediaId: 8, position: 0 });
+  assert.deepEqual(tv.rates(), []);
+});
+
+test('P2: a reload of the film ends a rate correction', async () => {
+  const w = await playing();
+  for (let i = 0; i < 3; i++) await w.checkAt(0.2);
+  w.player.unload();
+  w.controller.check();
+  w.player.load();
+  assert.equal(w.rates().at(-1), 1);
+});
+
+test('P3: what throws stops neither the rest, nor other listeners, nor the next check', async () => {
+  for (const name of ['pause', 'seek', 'setRate', 'position', 'paused', 'buffered'] as const) {
+    const w = await playing();
+    for (let i = 0; i < 3; i++) await w.checkAt(0.2);
+    w.player.clear();
+    const real = w.player[name];
+    (w.player as unknown as Record<string, unknown>)[name] = () => { throw new Error(name); };
+    w.send({ playing: false, position: 900 });
+    w.send({ playing: false, position: 950, at: w.now()! + 5000 });
+    assert.equal(w.clock.count, 1, `${name}: the timer is armed`);
+    if (name === 'pause') assert.equal(w.player.rate, 1);
+    if (name === 'seek') assert.equal(w.controller.report().buffered, 30); // none is under way
+    if (name === 'pause' || name === 'setRate') assert.deepEqual(w.seeks(), [900], name);
+    (w.player as unknown as Record<string, unknown>)[name] = real;
+    w.controller.check();
+    assert.equal(w.player.paused(), true, name);
+    assert.equal(w.player.rate, 1, name);
+    assert.deepEqual(w.seeks(), [900], name);
+  }
+  const w = setup();
+  let heard = 0;
+  w.controller.onReportChange(() => { throw new Error('listener'); });
+  w.controller.onReportChange(() => { heard++; });
+  w.send({});
+  assert.equal(heard, 1);
+  assert.equal(w.changes, 1);
+  const s = await playing();
+  s.player.pause = () => { throw new Error('gone'); };
+  s.controller.stop();
+  assert.equal(s.player.subscribers, 0);
+});
+
+test('a seek of its own under way: loaded for the server, so it is waited for, but nothing buffered', async () => {
+  for (const seekKeepsData of [true, false]) {
+    const w = setup({ seekCost: 700, seekKeepsData });
+    w.send({ position: 300 });
+    assert.equal(w.controller.report().loaded, true);
+    assert.equal(w.controller.report().buffered, 0);
+    await w.advance(700);
+    assert.equal(w.controller.report().buffered, 30);
+  }
+});
+
+test('events that come later, and seeks that cost differently, still end in sync', async () => {
+  const r = random(11);
+  for (const canChangeRate of [true, false]) {
+    const w = setup({ checks: true, eventDelay: 40, playLatency: 150, seekCost: () => 100 + r() * 400, canChangeRate });
+    w.send({ playing: true });
+    for (let i = 0; i < 20; i++) {
+      w.send({ position: 100 + r() * 5000, at: w.now()! + 200 });
+      await w.advance(9000);
+      assert.ok(Math.abs(w.error()) < 0.31, `${i}: ${w.error()}`);
+    }
+    assert.ok(w.seeks().length <= 60, `${w.seeks().length}`);
+  }
+});
+
+test('its end is reported when it happens, without a check', async () => {
+  const w = setup({ duration: 10, position: 9 });
+  w.send({ playing: true, position: 9, duration: 0 });
+  await w.advance(10);
+  const { changes } = w;
+  await w.advance(1100);
+  assert.equal(w.changes, changes + 1);
 });
 
 // ---- 30 minutes
@@ -1158,7 +1756,7 @@ test('three players, a TV among them, follow a real room through start, seek, pa
     emit: (to, event, data) => {
       if (event !== 'timeline') return;
       for (const [id, deliver] of inbox) {
-        if (to === 'all' || to === id) clock.timers.set(() => deliver(data as Timeline), 10 + Math.floor(r() * 30));
+        if (to === 'all' || to === id) clock.later(10 + Math.floor(r() * 30), () => deliver(data as Timeline));
       }
     },
   });
@@ -1167,7 +1765,7 @@ test('three players, a TV among them, follow a real room through start, seek, pa
     const { memberId } = room.addMember(`M${i}`, `s${i}`, true);
     const say = () => {
       const report = { ...m.controller.report(), hidden: false, rtt: 40 };
-      clock.timers.set(() => room.report(memberId, report), 20);
+      clock.later(20, () => room.report(memberId, report));
     };
     inbox.set(memberId, (t) => { m.queue.accept(t); m.controller.wake(); });
     for (const t of room.snapshot(memberId).timelines) inbox.get(memberId)!(t);

@@ -48,6 +48,8 @@ const KEEP_WINDOW = 30_000;
 export class TimelineQueue {
   private steps: Timeline[] = [];
   private maxRev = -Infinity;
+  /** Counts resets: a rev means nothing across them. */
+  generation = 0;
 
   accept(t: Timeline): boolean {
     if (t.rev <= this.maxRev) {
@@ -85,5 +87,6 @@ export class TimelineQueue {
   reset(): void {
     this.steps = [];
     this.maxRev = -Infinity;
+    this.generation++;
   }
 }

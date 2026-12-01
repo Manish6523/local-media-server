@@ -1,4 +1,6 @@
 // Makes the local player follow the timeline: at the exact moment of each command, and gently in between.
+import { Cost } from './costs';
+import { DriftJudge, RATE_DONE } from './drift';
 import { READY_BUFFER, READY_TOLERANCE, type Report, type Timeline } from './protocol';
 import { positionAt, type TimelineQueue } from './timeline';
 
@@ -21,6 +23,8 @@ export interface PlayerAdapter {
   pause(): void;
   seek(to: number): void;
   setRate(r: number): void;
+  /** Silences it for a moment; false gives back what the user had. */
+  setMuted?(m: boolean): void;
   onChange(fn: () => void): () => void;
 }
 
@@ -39,40 +43,40 @@ export interface ControllerOptions {
 
 export type ControllerReport = Omit<Report, 'rtt' | 'hidden'>;
 
+/** Where a step is: still to come (or paused), playing, or over. */
+type Phase = 0 | 1 | 2;
+
 /** What the timeline asks of this player at `now` (server ms, delay included). */
-interface Target { t: Timeline; now: number; play: boolean; position: number }
+interface Target { t: Timeline; now: number; phase: Phase; play: boolean; position: number }
 
 /** A check counts towards persistent drift; a change of the player only looks, so nobody fights in events. */
 type Trigger = 'check' | 'wake' | 'event';
 
-const CHECKS = 3;
-const NONE_PC = 0.05;
-const NONE_TV = 0.15;
-const RATE_LIMIT = 0.25;
-const RATE_DONE = 0.03;
 const RATE_MAX = 0.05;
 /** Smaller changes of a running correction are not worth an audible one. */
 const RATE_STEP = 0.005;
-const HOLD_LIMIT = 1;
 const PLACE_PLAYING = 0.25;
 const PLACE_PAUSED = 0.05;
-const SPACING_PC = 2000;
-const SPACING_TV = 5000;
-const BACKOFF = [2000, 4000, 8000, 16_000];
-const BACKOFF_RESET = 10_000;
-const COST_SAMPLES = 5;
+/** A paused position that is not ready is worth this many seeks per rev. */
+const PAUSED_TRIES = 3;
 const SEEK_COST_MAX = 8000;
+const PLAY_COST_MAX = 400;
+/** A seek that ends further away than this was lost, as when the film reloads. */
+const LANDED = 0.5;
+/** Nothing learned across a longer time without looking. */
+const GAP = 2000;
+/** A stall or seek without progress for this long ends only by another seek. */
+const STUCK = 8000;
 const PLAY_RETRIES = [100, 200, 400, 800];
 /** A player still paused after this long has lost the call. */
 const PLAY_LOST = 3000;
 /** Until its first frame, or this long, a starting player is not drifting. */
 const PLAY_START = 2000;
+/** The end is not undone by a clock stepping back, up to this many seconds. */
+const END_HELD = 1;
 const TIMER_MAX = 1000;
 /** Adding up floats. */
 const EPSILON = 1e-9;
-
-const mean = (a: number[]) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : 0);
-const learn = (a: number[], v: number) => { a.push(v); if (a.length > COST_SAMPLES) a.shift(); };
 
 export class SyncController {
   private stopped = false;
@@ -81,38 +85,43 @@ export class SyncController {
   private readonly unsubscribe: () => void;
   private readonly listeners = new Set<() => void>();
   private said = '';
+  private lookedAt: number;
 
-  /** The rev and state (playing or not) the player was brought to; null: not brought anywhere yet. */
-  private placed: string | null = null;
+  /** Of the queue; a rev means nothing across its resets. */
+  private generation: number;
+  /** The last step acted on. A clock stepping back never goes back behind it. */
+  private acted: { t: Timeline; phase: Phase } | null = null;
   private rev = 0;
-  /** The one correction of a paused position has been made. */
-  private corrected = false;
+  /** The step and state (playing or not) the player was brought to; null: not brought anywhere yet. */
+  private placed: string | null = null;
+  /** Seeks made for a paused position. */
+  private tries = 0;
+  /** The step, not due yet, that the player was started early for. */
+  private early: Timeline | null = null;
 
   private media: number | null = null;
   private everLoaded = false;
   private wasLoaded = false;
+  /** NaN: unknown. */
   private rate = 1;
+  private rateEnd: unknown = null;
 
-  private seek: { to: number; at: number; cost: number } | null = null;
+  private seek: { to: number; at: number; cost: number; clean: boolean } | null = null;
   private starting: { at: number; position: number; clean: boolean } | null = null;
-  private readonly seekCosts: number[] = [];
-  private readonly playCosts: number[] = [];
+  private stuck: { what: object | 'stall'; since: number; position: number; buffered: number } | null = null;
+  private readonly seekCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
+  private readonly playCost = new Cost(Infinity, PLAY_COST_MAX);
+  private readonly drifting = new DriftJudge();
 
   private playCall: { at: number } | null = null;
   private refusals = 0;
   private retry: unknown = null;
   private isBlocked = false;
-
   private hold: unknown = null;
-  private side = 0;
-  private out = 0;
-  private far = 0;
-  private jumps = 0;
-  private lastJump = -Infinity;
-  private lastCorrection = -Infinity;
-  private inSyncSince: number | null = null;
 
   constructor(private readonly o: ControllerOptions) {
+    this.generation = o.queue.generation;
+    this.lookedAt = o.mono();
     this.unsubscribe = o.adapter.onChange(() => this.evaluate('event'));
   }
 
@@ -138,24 +147,31 @@ export class SyncController {
     return this.isBlocked;
   }
 
-  /** Within a user gesture: plays in the same call, if the timeline plays. */
+  /** Within a user gesture: plays in the same call if the timeline plays, else only uses the gesture. */
   unblock(): void {
     if (this.stopped || !this.isBlocked) return;
     this.isBlocked = false;
     this.placed = null;
     this.evaluate('wake');
+    this.attempt(() => {
+      const { adapter } = this.o;
+      if (!this.playCall && adapter.paused() && !adapter.ended() && !adapter.cannotPlay() && !this.o.mustPause()) this.prime();
+    });
   }
 
   report(): ControllerReport {
     const { adapter } = this.o;
     const target = this.target();
+    const isRight = !target || adapter.mediaId() === target.t.mediaId;
+    // While it seeks it has the film, so the room waits for it, but nothing to play yet, so it does not start.
+    const isSeeking = this.seek !== null && adapter.mediaId() === this.media;
     return {
       rev: target?.t.rev ?? this.rev,
       mediaId: adapter.mediaId(),
       position: Math.round(adapter.position() * 1000) / 1000,
-      buffered: adapter.buffered(),
+      buffered: isSeeking ? 0 : adapter.buffered(),
       stalled: adapter.stalled(),
-      loaded: this.isLoaded() && (!target || adapter.mediaId() === target.t.mediaId),
+      loaded: isRight && !adapter.cannotPlay() && (adapter.loaded() || isSeeking),
       blocked: this.isBlocked,
       ended: adapter.ended(),
       cannotPlay: adapter.cannotPlay(),
@@ -171,13 +187,13 @@ export class SyncController {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    this.unsubscribe();
-    this.clear('timer');
+    const { adapter } = this.o;
+    this.attempt(this.unsubscribe);
+    for (const which of ['timer', 'hold', 'rateEnd'] as const) this.clear(which);
     this.forgetPlay();
-    this.clear('hold');
     this.listeners.clear();
-    this.o.adapter.pause();
-    if (this.o.adapter.canChangeRate) this.o.adapter.setRate(1);
+    this.attempt(() => adapter.pause());
+    this.attempt(() => { if (adapter.canChangeRate) adapter.setRate(1); });
   }
 
   // ---- driver
@@ -185,18 +201,26 @@ export class SyncController {
   private evaluate(trigger: Trigger): void {
     if (this.stopped || this.running) return; // a change from within its own call is seen at the end of it
     this.running = true;
-    try {
-      this.observe();
-      this.act(trigger);
-    } finally {
-      this.running = false;
-      this.arm();
-    }
+    this.attempt(() => this.observe());
+    this.attempt(() => this.act(trigger));
+    this.running = false;
+    this.attempt(() => this.arm());
     this.notify();
   }
 
+  /** What throws is left to the next check; the rest goes on. */
+  private attempt(fn: () => void): boolean {
+    try {
+      fn();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private act(trigger: Trigger): void {
-    const { adapter } = this.o;
+    const { adapter, queue } = this.o;
+    if (queue.generation !== this.generation) this.forgetTimeline();
     if (this.o.mustPause()) {
       this.placed = null;
       this.pausePlayer();
@@ -204,14 +228,15 @@ export class SyncController {
       return;
     }
     const target = this.target();
-    if (!target) return;
+    if (!target) {
+      this.setRate(1);
+      return;
+    }
     const { t } = target;
     const key = `${t.rev}:${target.play}`;
-    if (t.rev !== this.rev) {
-      this.rev = t.rev;
-      this.jumps = 0;
-      this.lastJump = -Infinity;
-    }
+    if (t.rev !== this.rev) this.drifting.newRev();
+    this.rev = t.rev;
+    this.acted = { t, phase: target.phase };
     if (adapter.mediaId() !== t.mediaId) {
       this.placed = null;
       this.pausePlayer();
@@ -224,9 +249,16 @@ export class SyncController {
       this.setRate(1);
       return;
     }
-    if (target.play) this.followPlaying(target, fresh, trigger);
-    else this.followPaused(target, fresh, trigger);
-    if (this.everLoaded) this.placed = key;
+    const done = target.play ? this.followPlaying(target, fresh, trigger) : this.followPaused(target, fresh, trigger);
+    if (this.everLoaded && done) this.placed = key;
+  }
+
+  private forgetTimeline(): void {
+    this.generation = this.o.queue.generation;
+    this.acted = null;
+    this.placed = null;
+    this.rev = 0;
+    this.drifting.newRev();
   }
 
   /** A new rev or state: nothing of the last one lingers. */
@@ -234,35 +266,69 @@ export class SyncController {
     this.clear('hold');
     this.clear('retry');
     this.refusals = 0;
-    this.corrected = false;
-    this.resetDrift();
-  }
-
-  private followPaused(target: Target, fresh: boolean, trigger: Trigger): void {
-    const { adapter } = this.o;
-    if (fresh || trigger !== 'event') this.pausePlayer();
+    this.tries = 0;
+    this.early = null;
+    this.drifting.restart();
     this.setRate(1);
-    const still = this.isLoaded() && !this.seek && !adapter.seeking();
-    if (this.corrected || !(fresh ? this.canPlace() : still)) return;
-    if (Math.abs(this.offBy(target)) > PLACE_PAUSED) {
-      this.seekTo(target, adapter);
-      this.corrected = true;
-    }
   }
 
-  private followPlaying(target: Target, fresh: boolean, trigger: Trigger): void {
+  /** Both return false if the player could not be placed. */
+  private followPaused(target: Target, fresh: boolean, trigger: Trigger): boolean {
+    const { adapter, mono } = this.o;
+    const next = this.nextPlay(target);
+    if (this.early && this.early.rev !== next?.rev) this.early = null;
+    if (!this.early) {
+      if (fresh || trigger !== 'event') this.pausePlayer();
+      this.setRate(1);
+      const isStuck = trigger === 'check' && this.isStuckSeeking() && this.drifting.mayJump(mono(), adapter.canChangeRate);
+      if (isStuck && this.canPlace() && this.seekTo(target)) this.drifting.jumped(mono());
+      const isStill = this.isLoaded() && !this.seek && !adapter.seeking();
+      const isOff = Math.abs(this.offBy(target)) > (this.tries ? READY_TOLERANCE + EPSILON : PLACE_PAUSED);
+      if (isOff && this.tries < PAUSED_TRIES && (fresh ? this.canPlace() : isStill)) {
+        if (!this.seekTo(target)) return false;
+        this.tries++;
+      }
+      if (!next || !this.isDue(next, target)) return true;
+    }
+    const isMine = trigger !== 'event' || !this.early; // once started, an event does not start it again
+    if (isMine && adapter.paused() && this.startPlayer(trigger === 'check')) this.early = next;
+    return true;
+  }
+
+  private followPlaying(target: Target, fresh: boolean, trigger: Trigger): boolean {
     const { adapter } = this.o;
-    if (!this.canPlace() || this.hold !== null) return;
+    if (!this.canPlace() || this.hold !== null) return true;
+    let done = true;
     if (fresh) {
-      if (Math.abs(this.offBy(target)) > PLACE_PLAYING) this.seekTo(target, adapter);
+      if (Math.abs(this.offBy(target)) > PLACE_PLAYING) done = this.seekTo(target);
     } else if (trigger === 'check') {
       this.correct(target);
-      if (this.hold !== null) return;
+      if (this.hold !== null) return true;
     }
-    if (adapter.paused() && !adapter.ended()) {
+    if (done && adapter.paused() && !adapter.ended()) {
       this.setRate(1);
       if (fresh || trigger !== 'event') this.startPlayer(fresh || trigger === 'check');
     }
+    return done;
+  }
+
+  /** The play this paused player is waiting for, if it is the next thing to happen. */
+  private nextPlay(target: Target): Timeline | null {
+    const { queue } = this.o;
+    const { t, now } = target;
+    if (target.play) return null;
+    if (t.playing) return target.phase === 0 ? t : null;
+    const at = queue.nextChangeAfter(Math.max(now, t.at));
+    const next = at === null ? null : queue.active(at);
+    return next && next.rev > t.rev && next.playing && next.mediaId === t.mediaId ? next : null;
+  }
+
+  /** The picture starts a play cost after play(): time to call it, if the player is where it plays from. */
+  private isDue(next: Timeline, target: Target): boolean {
+    const { adapter } = this.o;
+    const cost = this.playCost.value();
+    return cost > 0 && target.now >= next.at - cost - EPSILON && this.isLoaded() && !this.seek && !adapter.seeking()
+      && !adapter.ended() && Math.abs(this.within(next.position) - adapter.position()) <= PLACE_PLAYING;
   }
 
   /** Where it is, or will be when a seek under way is done, against where it should be then. */
@@ -270,7 +336,7 @@ export class SyncController {
     const { adapter, mono } = this.o;
     if (!this.seek) return this.within(target.position) - adapter.position();
     const left = target.play ? Math.max(0, this.seek.cost - (mono() - this.seek.at)) : 0;
-    return this.within(positionAt(target.t, target.now + left)) - this.seek.to;
+    return this.within(this.positionIn(target, left)) - this.seek.to;
   }
 
   private canPlace(): boolean {
@@ -282,86 +348,84 @@ export class SyncController {
   private correct(target: Target): void {
     const { adapter, mono } = this.o;
     const now = mono();
-    const slow = this.starting !== null && now - this.starting.at < PLAY_START;
-    if (this.isBlocked || !this.isLoaded() || this.seek || adapter.seeking() || slow || (adapter.paused() && !adapter.ended())) {
-      this.resetDrift();
-      return;
+    if (this.isBlocked) return this.drifting.restart();
+    if (this.isStuck() && this.jump(target, true)) return;
+    const isSlow = this.starting !== null && now - this.starting.at < PLAY_START;
+    if (!this.isLoaded() || this.seek || adapter.seeking() || isSlow || (adapter.paused() && !adapter.ended())) {
+      return this.drifting.restart();
     }
     const d = this.within(target.position) - adapter.position();
-    const off = Math.abs(d);
-    const isNear = off < (adapter.canChangeRate ? NONE_PC : NONE_TV);
-
-    this.inSyncSince = isNear ? this.inSyncSince ?? now : null;
-    if (this.inSyncSince !== null && now - this.inSyncSince >= BACKOFF_RESET) this.jumps = 0;
-
-    const side = Math.sign(d);
-    const limit = adapter.canChangeRate || d < 0 ? (adapter.canChangeRate ? RATE_LIMIT : HOLD_LIMIT) : 0;
-    const isFar = !isNear && off > limit;
-    if (side !== this.side) this.out = this.far = 0;
-    this.side = side;
-    this.out = isNear ? 0 : this.out + 1;
-    this.far = isFar ? this.far + 1 : 0;
-
-    if (this.rate !== 1 && (off < RATE_DONE || side !== Math.sign(this.rate - 1))) this.setRate(1);
-    if (this.far >= CHECKS) this.jump(target);
-    else if (isFar || adapter.stalled()) return;
+    const { verdict, far } = this.drifting.judge(d, now, adapter.canChangeRate);
+    const isCorrecting = this.rate !== 1;
+    if (isCorrecting && (Math.abs(d) < RATE_DONE || Math.sign(d) !== Math.sign(this.rate - 1))) this.setRate(1);
+    if (verdict === 'jump') this.jump(target, false);
+    else if (far || adapter.stalled()) return;
     else if (adapter.canChangeRate) {
-      if (this.rate !== 1 || this.out >= CHECKS) this.adjustRate(d);
-    } else if (this.out >= CHECKS && now - this.lastCorrection >= SPACING_TV && !adapter.ended()) {
-      this.startHold(-d);
+      if (this.rate !== 1 || verdict === 'small') this.adjustRate(d);
+    } else if (verdict === 'small' && this.drifting.mayCorrect(now, false) && !adapter.ended()) {
+      this.startHold(-d * 1000 - this.playCost.value());
     }
   }
 
+  /** Steers until a check renews it, or the difference is made up. */
   private adjustRate(d: number): void {
     const rate = 1 + Math.min(RATE_MAX, Math.max(-RATE_MAX, d / 4));
     if (this.rate === 1 || Math.abs(rate - this.rate) > RATE_STEP - EPSILON) this.setRate(rate);
+    if (this.rate === 1) return;
+    this.clear('rateEnd');
+    this.rateEnd = this.o.timers.set(() => {
+      this.rateEnd = null;
+      this.setRate(1);
+    }, (Math.abs(d) / Math.abs(this.rate - 1)) * 1000);
   }
 
-  private jump(target: Target): void {
+  private jump(target: Target, isStuck: boolean): boolean {
     const { adapter, mono } = this.o;
     const now = mono();
-    const spacing = adapter.canChangeRate ? SPACING_PC : SPACING_TV;
-    if (now - this.lastCorrection < spacing) return;
-    if (this.jumps > 0 && now - this.lastJump < BACKOFF[Math.min(this.jumps, BACKOFF.length) - 1]) return;
-    if (adapter.stalled() && !adapter.isBuffered(this.aim(target))) return;
+    if (!this.drifting.mayJump(now, adapter.canChangeRate)) return false;
+    if (isStuck) {
+      if (!this.seek && Math.abs(this.offBy(target)) <= PLACE_PLAYING) return false;
+    } else if (adapter.stalled() && !adapter.isBuffered(this.aim(target))) return false;
     this.setRate(1);
-    this.seekTo(target, adapter);
-    this.jumps++;
-    this.lastJump = this.lastCorrection = now;
+    if (!this.seekTo(target)) return false;
+    this.drifting.jumped(now);
+    return true;
   }
 
   /** Ahead without a rate to change: it waits for exactly the difference. */
-  private startHold(seconds: number): void {
-    this.lastCorrection = this.o.mono();
-    this.resetDrift();
+  private startHold(ms: number): void {
+    if (ms <= 0) return;
+    this.drifting.corrected(this.o.mono());
+    this.drifting.restart();
     this.pausePlayer();
+    const { media } = this;
     this.hold = this.o.timers.set(() => {
       this.hold = null;
-      const { adapter } = this.o;
-      const lost = this.o.serverNow() === null && !this.o.mustPause() && adapter.mediaId() === this.media;
-      if (lost && adapter.paused() && !adapter.ended()) this.startPlayer(true); // half an action is worse than none
-      else this.evaluate('wake');
-    }, seconds * 1000);
-  }
-
-  private resetDrift(): void {
-    this.side = this.out = this.far = 0;
-    this.inSyncSince = null;
+      this.attempt(() => {
+        const { adapter } = this.o;
+        const isLost = !this.target() && !this.o.mustPause() && adapter.mediaId() === media;
+        if (isLost && adapter.paused() && !adapter.ended()) this.startPlayer(true); // half an action is worse than none
+      });
+      this.evaluate('wake');
+    }, ms);
   }
 
   // ---- the player
 
   private setRate(r: number): void {
-    if (r === this.rate) return;
-    this.rate = r;
-    this.o.adapter.setRate(r);
+    const { adapter } = this.o;
+    if (r === 1) this.clear('rateEnd');
+    if (r === this.rate || !adapter.canChangeRate) return;
+    if (this.attempt(() => adapter.setRate(r))) this.rate = r;
   }
 
   private pausePlayer(): void {
+    const { adapter } = this.o;
     const isStarting = this.playCall !== null;
     this.forgetPlay();
     this.clear('hold');
-    if (isStarting || !this.o.adapter.paused()) this.o.adapter.pause();
+    this.early = null;
+    if (isStarting || !adapter.paused()) this.attempt(() => adapter.pause());
   }
 
   private forgetPlay(): void {
@@ -371,22 +435,16 @@ export class SyncController {
     this.clear('retry');
   }
 
-  /** `last`: also when the retries are used up. */
-  private startPlayer(last: boolean): void {
+  /** `last`: also when the retries are used up. False if play() was not called. */
+  private startPlayer(last: boolean): boolean {
     const { adapter, timers, mono } = this.o;
-    if (this.isBlocked || this.retry !== null) return;
-    if (this.playCall && mono() - this.playCall.at < PLAY_LOST) return;
-    if (this.refusals > PLAY_RETRIES.length && !last) return;
+    if (this.isBlocked || this.retry !== null) return false;
+    if (this.playCall && mono() - this.playCall.at < PLAY_LOST) return false;
+    if (this.refusals > PLAY_RETRIES.length && !last) return false;
     const call = { at: mono() };
     this.playCall = call;
     this.starting = this.seek ? null : { at: call.at, position: adapter.position(), clean: true };
-    let started: Promise<void>;
-    try {
-      started = Promise.resolve(adapter.play());
-    } catch (e) {
-      started = Promise.reject(e);
-    }
-    started.then(() => {
+    this.callPlay().then(() => {
       if (this.playCall !== call) return;
       this.playCall = null;
       this.refusals = 0;
@@ -406,57 +464,132 @@ export class SyncController {
         this.evaluate('wake');
       }, wait);
     });
+    return true;
   }
 
-  private seekTo(target: Target, adapter: PlayerAdapter): void {
-    const to = this.aim(target);
-    this.starting = null;
-    this.seek = { to, at: this.o.mono(), cost: this.cost(target) };
-    this.resetDrift();
+  private callPlay(): Promise<void> {
     try {
-      adapter.seek(to);
+      return Promise.resolve(this.o.adapter.play());
     } catch (e) {
-      this.seek = null;
-      throw e;
+      return Promise.reject(e);
     }
+  }
+
+  /** Uses up a gesture for the plays to come, unheard. */
+  private prime(): void {
+    const { adapter } = this.o;
+    this.running = true;
+    this.attempt(() => adapter.setMuted?.(true));
+    this.callPlay().catch(() => {});
+    this.attempt(() => adapter.pause());
+    this.attempt(() => adapter.setMuted?.(false));
+    this.running = false;
+  }
+
+  private seekTo(target: Target): boolean {
+    const { adapter, mono } = this.o;
+    const to = this.aim(target);
+    const seek = { to, at: mono(), cost: this.cost(target), clean: !adapter.stalled() };
+    this.starting = null;
+    this.drifting.restart();
+    const before = this.seek;
+    this.seek = seek;
+    if (this.attempt(() => adapter.seek(to))) return true;
+    this.seek = before;
+    return false;
   }
 
   /** Where to seek to be right when it is done. */
   private aim(target: Target): number {
-    return this.within(positionAt(target.t, target.now + this.cost(target)));
+    return this.within(this.positionIn(target, this.cost(target)));
   }
 
   private cost(target: Target): number {
     if (!target.play) return 0;
-    return mean(this.seekCosts) + (this.o.adapter.paused() ? mean(this.playCosts) : 0);
+    return this.seekCost.value() + (this.o.adapter.paused() ? this.playCost.value() : 0);
   }
 
-  /** Learns from what the player did since. */
+  // ---- what the player did since
+
   private observe(): void {
     const { adapter, mono } = this.o;
-    const id = adapter.mediaId();
+    const now = mono();
+    const isGap = now - this.lookedAt > GAP;
+    this.lookedAt = now;
+    this.observeMedia();
+    if (this.isBlocked && !adapter.paused()) { // by hand
+      this.isBlocked = false;
+      this.placed = null;
+    }
+    if (this.seek && isGap) this.seek.clean = false;
+    if (this.starting && isGap) this.starting.clean = false;
+    this.observeSeek(now);
+    this.observeStart(now);
+    this.observeStuck(now);
+  }
+
+  private observeMedia(): void {
+    const id = this.o.adapter.mediaId();
     if (id !== this.media) {
+      if (this.media !== null) this.rate = NaN;
       this.media = id;
       this.everLoaded = this.wasLoaded = false;
       this.seek = this.starting = null;
       this.placed = null;
+      this.clear('rateEnd');
     }
     const loaded = this.isLoaded();
-    if (loaded && !this.wasLoaded && !this.seek) this.corrected = false; // loaded again: it may be anywhere
+    if (loaded && !this.wasLoaded && !this.seek) { // loaded again: it may be anywhere
+      this.tries = 0;
+      if (this.rate !== 1 && !Number.isNaN(this.rate)) this.setRate(1);
+    }
     this.wasLoaded = loaded;
     if (loaded) this.everLoaded = true;
+  }
 
-    if (this.seek && loaded && !adapter.seeking()) {
-      const played = adapter.paused() ? 0 : Math.max(0, adapter.position() - this.seek.to) * 1000;
-      learn(this.seekCosts, Math.min(SEEK_COST_MAX, Math.max(0, mono() - this.seek.at - played)));
-      this.seek = null;
+  private observeSeek(now: number): void {
+    const { adapter } = this.o;
+    const { seek } = this;
+    if (!seek || !this.isLoaded() || adapter.seeking()) return;
+    this.seek = null;
+    const ahead = adapter.position() - seek.to;
+    const playable = adapter.paused() ? 0 : (now - seek.at) / 1000;
+    const isThere = ahead >= -LANDED && ahead <= LANDED + playable;
+    if (isThere && seek.clean) this.seekCost.learn(now - seek.at - (adapter.paused() ? 0 : Math.max(0, ahead) * 1000));
+  }
+
+  private observeStart(now: number): void {
+    const { adapter } = this.o;
+    const { starting } = this;
+    if (!starting) return;
+    if (adapter.stalled()) starting.clean = false;
+    const moved = adapter.position() - starting.position;
+    if (moved > 0 && starting.clean) this.playCost.learn(now - starting.at - moved * 1000);
+    if (moved !== 0) this.starting = null;
+  }
+
+  private observeStuck(now: number): void {
+    const { adapter } = this.o;
+    const what = this.seek ?? (adapter.stalled() || adapter.seeking() ? 'stall' : null);
+    if (!what) {
+      this.stuck = null;
+      return;
     }
-    if (this.starting) {
-      if (adapter.stalled()) this.starting.clean = false;
-      const moved = adapter.position() - this.starting.position;
-      if (moved > 0 && this.starting.clean) learn(this.playCosts, Math.max(0, mono() - this.starting.at - moved * 1000));
-      if (moved !== 0) this.starting = null;
+    const position = adapter.position();
+    const buffered = adapter.buffered();
+    const last = this.stuck;
+    const isNew = !last || last.what !== what;
+    if (isNew || position !== last.position || buffered > last.buffered + EPSILON) {
+      this.stuck = { what, since: isNew && this.seek ? this.seek.at : now, position, buffered };
     }
+  }
+
+  private isStuck(): boolean {
+    return this.stuck !== null && this.o.mono() - this.stuck.since >= STUCK;
+  }
+
+  private isStuckSeeking(): boolean {
+    return this.isStuck() && this.seek !== null && this.stuck?.what === this.seek;
   }
 
   // ---- facts
@@ -465,11 +598,22 @@ export class SyncController {
     const server = this.o.serverNow();
     if (server === null) return null;
     const now = server + this.o.delayMs();
-    const t = this.o.queue.active(now);
+    let t = this.o.queue.active(now);
     if (!t) return null;
-    const position = positionAt(t, now);
-    const isOver = t.duration > 0 && position >= t.duration;
-    return { t, now, position, play: t.playing && now >= t.at && !isOver };
+    const acted = this.generation === this.o.queue.generation ? this.acted : null;
+    if (acted && t.rev < acted.t.rev) t = acted.t;
+    let position = positionAt(t, now);
+    const isStarted = t.playing && now >= t.at;
+    let phase: Phase = !isStarted ? 0 : t.duration > 0 && position >= t.duration ? 2 : 1;
+    if (acted?.t.rev === t.rev && phase < acted.phase) { // a clock stepping back undoes nothing
+      if (acted.phase === 1) phase = 1;
+      else if (t.duration - position <= END_HELD) { phase = 2; position = t.duration; }
+    }
+    return { t, now, phase, position, play: phase === 1 };
+  }
+
+  private positionIn(target: Target, ms: number): number {
+    return target.play ? positionAt(target.t, target.now + ms) : target.position;
   }
 
   private isLoaded(): boolean {
@@ -494,29 +638,41 @@ export class SyncController {
     const server = this.o.serverNow();
     if (this.stopped || server === null) return;
     const now = server + this.o.delayMs();
-    const next = this.o.queue.nextChangeAfter(now);
+    let next = this.o.queue.nextChangeAfter(now);
     if (next === null) return;
+    const target = this.target();
+    const play = target && this.nextPlay(target);
+    const cost = this.playCost.value();
+    if (play && play.at - cost > now) next = Math.min(next, play.at - cost);
     this.timer = this.o.timers.set(() => {
       this.timer = null;
       this.evaluate('wake');
     }, Math.min(TIMER_MAX, Math.max(0, Math.ceil(next - now))));
   }
 
-  private clear(which: 'timer' | 'hold' | 'retry'): void {
+  private clear(which: 'timer' | 'hold' | 'retry' | 'rateEnd'): void {
     if (this[which] !== null) this.o.timers.clear(this[which]);
     this[which] = null;
   }
 
   private notify(): void {
     if (this.stopped) return;
-    const { adapter } = this.o;
+    let isNews = false;
+    this.attempt(() => {
+      const said = this.summary();
+      isNews = said !== this.said;
+      this.said = said;
+    });
+    if (isNews) for (const cb of [...this.listeners]) this.attempt(cb);
+  }
+
+  /** What the server should hear at once when it changes. */
+  private summary(): string {
     const r = this.report();
     const target = this.target();
-    const isThere = target !== null && !target.play && r.loaded && !adapter.seeking()
+    const isThere = target !== null && !target.play && r.loaded && !this.seek && !this.o.adapter.seeking()
       && Math.abs(r.position - target.position) <= READY_TOLERANCE + EPSILON;
-    const said = [r.rev, r.loaded, r.stalled, r.blocked, r.ended, r.cannotPlay, isThere, isThere && r.buffered >= READY_BUFFER].join();
-    if (said === this.said) return;
-    this.said = said;
-    for (const cb of [...this.listeners]) cb();
+    return [this.generation, r.rev, r.loaded, r.stalled, r.blocked, r.ended, r.cannotPlay, isThere,
+      isThere && r.buffered >= READY_BUFFER].join();
   }
 }
