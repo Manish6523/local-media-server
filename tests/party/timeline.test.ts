@@ -130,12 +130,71 @@ test('repeat broadcast of a rev only refreshes serverTime', () => {
   assert.equal(a.position, 0);
 });
 
-test('queue prunes steps that can never be active again', () => {
+test('active() is a pure lookup: a backwards now agrees with nextChangeAfter', () => {
+  const q = new TimelineQueue();
+  q.accept(playing({ rev: 5, at: 1000 }));
+  q.accept(playing({ rev: 6, at: 3000 }));
+  q.accept(playing({ rev: 7, at: 3300 }));
+  assert.equal(q.active(3100)!.rev, 6);
+  assert.equal(q.active(2950)!.rev, 5);
+  assert.equal(q.nextChangeAfter(2950), 3000);
+});
+
+test('queue memory stays bounded and active() stays right', () => {
+  const q = new TimelineQueue();
+  for (let i = 1; i <= 10_000; i++) assert.equal(q.accept(playing({ rev: i, at: i * 100 })), true);
+  assert.ok((q as unknown as { steps: unknown[] }).steps.length < 400);
+  assert.equal(q.active(1_000_000)!.rev, 10_000);
+  assert.equal(q.active(1_000_000 - 20_000 + 50)!.rev, 9800);
+  assert.equal(q.active(1_000_000 - 30_000)!.rev, 9700);
+  assert.equal(q.latest()!.rev, 10_000);
+});
+
+test('applyEnd: at never below t.at; pending seek to the end does not end early', () => {
+  const t = playing({ position: 100, at: 5000 });
+  assert.equal(applyEnd(t, 4000), null);
+  const e = applyEnd(t, 5000)!;
+  assert.equal(e.at, 5000);
+  assert.equal(e.rev, 2);
+  assert.equal(applyEnd(playing({ position: 120, at: 5000 }), 5000)!.at, 5000);
+  const late = applyEnd(playing({ position: 50, at: 5000 }), 1e9)!;
+  assert.equal(late.at, 55_000);
+});
+
+test('queue: highest accepted rev is tracked and supersedes equal or later at', () => {
   const q = new TimelineQueue();
   q.accept(playing({ rev: 1, at: 1000 }));
-  q.accept(playing({ rev: 2, at: 2000 }));
-  q.accept(playing({ rev: 3, at: 3000 }));
-  assert.equal(q.active(2500)!.rev, 2);
-  assert.equal(q.accept(playing({ rev: 2, at: 2000, serverTime: 5 })), false);
-  assert.equal(q.nextChangeAfter(0), 2000, 'rev 1 is gone');
+  q.accept(playing({ rev: 2, at: 5000 }));
+  assert.equal(q.accept(playing({ rev: 3, at: 4000 })), true);
+  assert.equal(q.nextChangeAfter(1000), 4000);
+  assert.equal(q.active(9000)!.rev, 3);
+  assert.equal(q.latest()!.rev, 3);
+  assert.equal(q.accept(playing({ rev: 2, at: 9000 })), false);
+  q.accept(playing({ rev: 4, at: 4000 }));
+  assert.equal(q.active(4000)!.rev, 4);
+  // superseding everything still leaves the highest rev known
+  q.accept(playing({ rev: 5, at: 0 }));
+  assert.equal(q.latest()!.rev, 5);
+  assert.equal(q.accept(playing({ rev: 4, at: 100 })), false);
+  q.reset();
+  assert.equal(q.accept(playing({ rev: 1 })), true);
+});
+
+test('applyPlay restarts from 0 only when not already playing', () => {
+  const t = playing({ position: 99, at: 1000 });
+  const p = applyPlay(t, 2000);
+  assert.equal(p.position, 100);
+  assert.equal(p.playing, true);
+  assert.equal(applyPlay({ ...t, playing: false, position: 100 }, 2000).position, 0);
+});
+
+test('queue stores a copy and never mutates the caller\'s object', () => {
+  const q = new TimelineQueue();
+  const t = { ...base, rev: 2, serverTime: 100 };
+  q.accept(t);
+  q.accept({ ...base, rev: 2, serverTime: 900 });
+  assert.equal(t.serverTime, 100);
+  assert.equal(q.active(5000)!.serverTime, 900);
+  t.position = 77;
+  assert.equal(q.active(5000)!.position, 0);
 });
