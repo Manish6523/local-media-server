@@ -57,6 +57,8 @@ interface Target { t: Timeline; now: number; phase: Phase; play: boolean; positi
 type Trigger = 'check' | 'wake' | 'event';
 
 const RATE_MAX = 0.05;
+/** The furthest off (s) that is steered while a jump has to wait. */
+const STEER_MAX = 1;
 /** Smaller changes of a running correction are not worth an audible one. */
 const RATE_STEP = 0.005;
 const PLACE_PLAYING = 0.25;
@@ -384,9 +386,14 @@ export class SyncController {
     const { verdict, far } = this.drifting.judge(d, now, adapter.canChangeRate);
     const isCorrecting = this.rate !== 1;
     if (isCorrecting && (Math.abs(d) < RATE_DONE || Math.sign(d) !== Math.sign(this.rate - 1))) this.setRate(1);
-    if (verdict === 'jump') this.jump(target, false);
-    else if (far || adapter.stalled()) return;
-    else if (adapter.canChangeRate) {
+    if (adapter.stalled()) this.setRate(1);
+    const isWaiting = verdict === 'jump' && adapter.canChangeRate && !this.drifting.mayJump(now, true);
+    if (verdict === 'jump' && !isWaiting) this.jump(target, false);
+    else if (adapter.stalled() || (far && !isWaiting)) return;
+    else if (isWaiting) {
+      if (Math.abs(d) <= STEER_MAX) this.adjustRate(d);
+      else this.setRate(1);
+    } else if (adapter.canChangeRate) {
       if (this.rate !== 1 || verdict === 'small') this.adjustRate(d);
     } else if (verdict === 'small' && this.drifting.mayCorrect(now, false) && !adapter.ended()) {
       const hold = -d * 1000 - this.playCost.value(this.freshCost);

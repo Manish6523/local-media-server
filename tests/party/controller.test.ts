@@ -260,7 +260,7 @@ test('PC: rate back to 1 on pause', async () => {
 test('PC: the three checks are consecutive and on one side', async () => {
   const w = await playing();
   for (const d of [0.2, 0.2, 0.04, 0.2, 0.2, -0.2, -0.2, 0.2, 0.2, 0.01]) await w.checkAt(d);
-  for (const d of [0.4, 0.4, 0.01, 0.4, 0.4, -0.4, -0.4, 0.01]) await w.checkAt(d);
+  for (const d of [0.6, 0.6, 0.01, 0.6, 0.6, -0.6, -0.6, 0.01]) await w.checkAt(d);
   assert.equal(w.player.calls.length, 0);
 });
 
@@ -275,8 +275,8 @@ test('changes of the player and wakes are not checks: they do not make drift per
   }
 });
 
-test('PC: 0.3 jumps on the third check, either way; 0.25 does not', async () => {
-  for (const d of [0.3, -0.3]) {
+test('PC: 0.6 jumps on the third check, either way; 0.3 and 0.5 do not', async () => {
+  for (const d of [0.6, -0.6]) {
     const w = await playing();
     for (let i = 0; i < 2; i++) await w.checkAt(d);
     assert.equal(w.player.calls.length, 0);
@@ -285,18 +285,110 @@ test('PC: 0.3 jumps on the third check, either way; 0.25 does not', async () => 
     near(w.error(), 0, 0.001);
     assert.equal(w.player.rate, 1);
   }
-  const w = await playing();
-  for (let i = 0; i < 6; i++) await w.checkAt(0.2499);
-  assert.deepEqual(w.seeks(), []);
-  assert.equal(w.player.rate, 1.05);
+  for (const d of [0.3, -0.3, 0.4999, -0.4999]) {
+    const w = await playing();
+    for (let i = 0; i < 2; i++) await w.checkAt(d);
+    assert.equal(w.player.calls.length, 0);
+    for (let i = 0; i < 30; i++) await w.checkAt(d);
+    assert.deepEqual(w.seeks(), []);
+    near(w.player.rate, 1 + 0.05 * Math.sign(d), 1e-9);
+  }
 });
 
 test('PC: a jump ends a rate correction', async () => {
   const w = await playing();
   for (let i = 0; i < 3; i++) await w.checkAt(0.2);
-  for (let i = 0; i < 3; i++) await w.checkAt(0.4);
-  assert.deepEqual(w.player.calls.map((c) => c.type), ['rate', 'rate', 'seek']);
+  for (let i = 0; i < 3; i++) await w.checkAt(0.6);
+  assert.equal(w.seeks().length, 1);
   assert.equal(w.player.rate, 1);
+});
+
+test('PC: while a jump has to wait it is steered up to 1 s, which neither delays nor counts as a jump', async () => {
+  for (const d of [0.8, -0.8]) {
+    const w = await playing();
+    for (let i = 0; i < 240; i++) await w.checkAt(d);
+    const at = w.player.of('seek').map((c) => c.at);
+    assert.deepEqual(at.slice(1, 5).map((t, i) => t - at[i]), [2000, 4000, 8000, 16_000]);
+    near(w.player.rate, 1 + 0.05 * Math.sign(d), 1e-9, 'between jumps');
+    const [first] = w.player.of('rate');
+    assert.equal(first.at - at[0], 750, 'the third check after the jump');
+  }
+  const w = await playing();
+  for (let i = 0; i < 3; i++) await w.checkAt(0.8);
+  for (let i = 0; i < 3; i++) await w.checkAt(0.8);
+  assert.equal(w.player.rate, 1.05);
+  await w.checkAt(1.1);
+  assert.equal(w.player.rate, 1, 'too far to steer');
+  const far = await playing();
+  for (let i = 0; i < 60; i++) await far.checkAt(1.1);
+  assert.deepEqual(far.rates(), []);
+  const ahead = await playing({ canChangeRate: false });
+  for (let i = 0; i < 100; i++) await ahead.checkAt(0.8);
+  assert.deepEqual(ahead.rates(), [], 'a TV has no rate');
+});
+
+test('PC: never steered while stalled, also when the steering had begun', async () => {
+  for (const d of [0.3, 0.8]) {
+    for (const buffered of [true, false]) {
+      const w = await playing();
+      for (let i = 0; i < 7; i++) await w.checkAt(d); // a jump first if it is far, then rate
+      assert.equal(w.player.rate, 1.05);
+      w.player.forceStalled = true;
+      w.player.forceBuffered = buffered;
+      for (let i = 0; i < 3; i++) { await w.checkAt(d); assert.equal(w.player.rate, 1, `${d}`); }
+      w.player.forceStalled = false;
+      for (let i = 0; i < 6; i++) await w.checkAt(d); // a jump that had waited for the data goes first
+      assert.equal(w.player.rate, 1.05);
+    }
+  }
+});
+
+test('PC: what a jump leaves within 0.5 s is finished by rate, with no second jump', async () => {
+  for (const seekError of [0.45, 0.3, -0.3, -0.45]) {
+    const w = await playing({ checks: true });
+    w.player.seekError = seekError;
+    w.driftTo(2);
+    await w.advance(14_000);
+    assert.equal(w.seeks().length, 1, `${seekError}`);
+    near(w.error(), 0, 0.05, `${seekError}`);
+    assert.equal(w.player.rate, 1);
+  }
+});
+
+test('PC: long steering with uneven checks ends once, within 0.05 s, and never goes past that', async () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    for (const d of [0.49, 0.3, -0.3, -0.49, 0.95, -0.95]) {
+      const next = random(seed);
+      const w = await playing({ checks: true, phase: seed * 11, jitter: () => Math.round(next() * 400 - 150) });
+      if (Math.abs(d) > 0.5) while (w.seeks().length < 5) { w.driftTo(5); await w.advance(50); } // the next may follow after 16 s
+      w.driftTo(d);
+      w.player.clear();
+      let worst = -Infinity;
+      for (let t = 0; t < 26_000; t += 50) {
+        await w.advance(50);
+        worst = Math.max(worst, -w.error() * Math.sign(d));
+      }
+      assert.ok(worst <= 0.05, `seed ${seed}, ${d}: ${worst} past it`);
+      assert.deepEqual(w.seeks(), [], `seed ${seed}, ${d}`);
+      near(w.error(), 0, 0.05, `seed ${seed}, ${d}`);
+      assert.equal(w.player.rate, 1);
+      assert.deepEqual([...new Set(w.rates().filter((r) => r !== 1).map((r) => Math.sign(r - 1)))], [Math.sign(d)], 'one way only');
+    }
+  }
+});
+
+test('PC: steering teaches nothing about what seeking and starting cost', async () => {
+  const aim = async (steer: boolean) => {
+    const w = await playing({ checks: true, seekCost: 300, playLatency: 100 });
+    for (let i = 1; i <= 5; i++) {
+      w.send({ playing: true, position: 1000 * i });
+      await w.advance(steer ? 900 : 6000);
+      if (steer) { w.driftTo(i % 2 ? 0.45 : -0.45); await w.advance(5100); }
+    }
+    w.send({ playing: true, position: 9000 });
+    return w.seeks().at(-1)!;
+  };
+  near(await aim(true), await aim(false), 0.001);
 });
 
 test('TV: 0.14 nothing; ahead 0.4 holds exactly 400 ms; ahead 1.2 and behind 0.4 jump', async () => {
@@ -467,13 +559,13 @@ test('a new rev is exempt from the three checks, the backoff and the stalled rul
 
 test('a new rev does not let the next drift correction skip its checks', async () => {
   const w = await playing();
-  for (let i = 0; i < 2; i++) await w.checkAt(0.4);
+  for (let i = 0; i < 2; i++) await w.checkAt(0.6);
   w.driftTo(0.2);
   w.send({ position: w.target(), duration: 7000 });
-  await w.checkAt(0.4);
-  await w.checkAt(0.4);
+  await w.checkAt(0.6);
+  await w.checkAt(0.6);
   assert.deepEqual(w.seeks(), []);
-  await w.checkAt(0.4);
+  await w.checkAt(0.6);
   assert.equal(w.seeks().length, 1);
 });
 
