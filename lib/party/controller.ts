@@ -65,8 +65,8 @@ const PLAY_COST_MAX = 400;
 const LANDED = 0.5;
 /** Nothing learned across a longer time without looking. */
 const GAP = 2000;
-/** A stall or seek without progress for this long ends only by another seek. */
-const STUCK = 8000;
+/** An early play stays while its moment moves away by no more than this (ms). */
+const EARLY_SLACK = 100;
 const PLAY_RETRIES = [100, 200, 400, 800];
 /** A player still paused after this long has lost the call. */
 const PLAY_LOST = 3000;
@@ -96,8 +96,8 @@ export class SyncController {
   private placed: string | null = null;
   /** Seeks made for a paused position. */
   private tries = 0;
-  /** The step, not due yet, that the player was started early for. */
-  private early: Timeline | null = null;
+  /** The step, not due yet, that the player was started early for, and by how much. */
+  private early: { rev: number; cost: number } | null = null;
 
   private media: number | null = null;
   private everLoaded = false;
@@ -276,22 +276,26 @@ export class SyncController {
   private followPaused(target: Target, fresh: boolean, trigger: Trigger): boolean {
     const { adapter, mono } = this.o;
     const next = this.nextPlay(target);
-    if (this.early && this.early.rev !== next?.rev) this.early = null;
+    const { early } = this;
+    const isOff = early !== null && (early.rev !== next?.rev || target.now < next.at - early.cost - EARLY_SLACK);
+    if (isOff) this.early = null; // that play is gone, or no longer so near
     if (!this.early) {
-      if (fresh || trigger !== 'event') this.pausePlayer();
+      if (fresh || isOff || trigger !== 'event') this.pausePlayer();
       this.setRate(1);
       const isStuck = trigger === 'check' && this.isStuckSeeking() && this.drifting.mayJump(mono(), adapter.canChangeRate);
-      if (isStuck && this.canPlace() && this.seekTo(target)) this.drifting.jumped(mono());
+      if (isStuck && this.canPlace() && this.seekTo(target)) this.drifting.escaped(mono());
       const isStill = this.isLoaded() && !this.seek && !adapter.seeking();
-      const isOff = Math.abs(this.offBy(target)) > (this.tries ? READY_TOLERANCE + EPSILON : PLACE_PAUSED);
-      if (isOff && this.tries < PAUSED_TRIES && (fresh ? this.canPlace() : isStill)) {
+      const isAway = Math.abs(this.offBy(target)) > (this.tries ? READY_TOLERANCE + EPSILON : PLACE_PAUSED);
+      if (isAway && this.tries < PAUSED_TRIES && (fresh ? this.canPlace() : isStill)) {
         if (!this.seekTo(target)) return false;
         this.tries++;
       }
       if (!next || !this.isDue(next, target)) return true;
     }
     const isMine = trigger !== 'event' || !this.early; // once started, an event does not start it again
-    if (isMine && adapter.paused() && this.startPlayer(trigger === 'check')) this.early = next;
+    if (isMine && adapter.paused() && next && this.startPlayer(trigger === 'check')) {
+      this.early = { rev: next.rev, cost: this.playCost.value() };
+    }
     return true;
   }
 
@@ -363,7 +367,9 @@ export class SyncController {
     else if (adapter.canChangeRate) {
       if (this.rate !== 1 || verdict === 'small') this.adjustRate(d);
     } else if (verdict === 'small' && this.drifting.mayCorrect(now, false) && !adapter.ended()) {
-      this.startHold(-d * 1000 - this.playCost.value());
+      const hold = -d * 1000 - this.playCost.value();
+      if (hold > 0) this.startHold(hold);
+      else this.jump(target, false); // stopping and starting alone takes longer
     }
   }
 
@@ -388,13 +394,13 @@ export class SyncController {
     } else if (adapter.stalled() && !adapter.isBuffered(this.aim(target))) return false;
     this.setRate(1);
     if (!this.seekTo(target)) return false;
-    this.drifting.jumped(now);
+    if (isStuck) this.drifting.escaped(now);
+    else this.drifting.jumped(now);
     return true;
   }
 
   /** Ahead without a rate to change: it waits for exactly the difference. */
   private startHold(ms: number): void {
-    if (ms <= 0) return;
     this.drifting.corrected(this.o.mono());
     this.drifting.restart();
     this.pausePlayer();
@@ -585,7 +591,7 @@ export class SyncController {
   }
 
   private isStuck(): boolean {
-    return this.stuck !== null && this.o.mono() - this.stuck.since >= STUCK;
+    return this.stuck !== null && this.o.mono() - this.stuck.since >= this.drifting.escapeAfter();
   }
 
   private isStuckSeeking(): boolean {
