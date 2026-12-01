@@ -1,4 +1,6 @@
 // Reads where a page really is from the picture: the frame number drawn on the clip (see clip.mjs).
+import fs from 'node:fs';
+import { io } from 'socket.io-client';
 import { FPS, CELL, BITS } from './clip.mjs';
 
 /** Runs in the page: wait for a presented frame, draw it, read the 16 cells. */
@@ -51,4 +53,100 @@ export function gap(a, b) {
   const at = Math.max(a.at, b.at);
   const carry = (s) => (s.playing ? s.position + ((at - s.at) / 1000) * (s.rate ?? 1) : s.position);
   return carry(a) - carry(b);
+}
+
+/** The version the server speaks, read from the source because plain node cannot import it. */
+const PROTOCOL = Number(/PROTOCOL = (\d+)/.exec(fs.readFileSync(new URL('../../../lib/party/protocol.ts', import.meta.url), 'utf8'))[1]);
+
+/** Where the film is at server time `now` (ms), in seconds. */
+function filmPosition(t, now) {
+  const p = t.position + (t.playing ? Math.max(0, now - t.at) / 1000 : 0);
+  return Math.max(0, t.duration > 0 ? Math.min(t.duration, p) : p);
+}
+
+/**
+ * Seconds by which a sample of `screenPosition` is ahead of the timeline (negative: behind).
+ * `serverNow(localMs)` gives the server time of a Date.now() of this process, as `observe().serverNow` does.
+ */
+export function errorAgainst(timeline, sample, serverNow) {
+  return sample.position - filmPosition(timeline, serverNow(sample.at));
+}
+
+/**
+ * observe(origin, code) -> { timeline(serverMs?), serverNow(localMs?), close() }
+ * Joins as an ordinary member that plays nothing: it reports itself hidden, so nobody waits for it. A started
+ * party has to let it in (within 30 s). `timeline()` is the step in force at that server time, now if omitted,
+ * so one that is announced but not due yet is not used early. It throws once the connection is lost.
+ */
+export async function observe(origin, code, { name = 'Observer' } = {}) {
+  const socket = io(origin, { auth: { protocol: PROTOCOL }, reconnection: false, forceNew: true, transports: ['websocket'] });
+  const timers = [];
+  let steps = [];
+  let pings = [];
+  let rtt = 0;
+
+  const ask = (event, data) => socket.timeout(5000).emitWithAck(event, data);
+  const accept = (t) => {
+    if (steps.some((s) => s.rev === t.rev)) return;
+    const was = steps.at(-1)?.mediaId;
+    // In any order: the seat may come after a newer step. A newer one replaces any at or after its moment.
+    const all = [...steps, t];
+    steps = all.filter((s) => !all.some((n) => n.rev > s.rev && n.at <= s.at)).sort((a, b) => a.rev - b.rev);
+    while (steps.length > 1 && steps[1].at < serverNow() - 60_000) steps.shift();
+    if (steps.at(-1).mediaId !== was) report();
+  };
+  const serverNow = (localMs = Date.now()) => {
+    const best = pings.reduce((a, b) => (b.rtt < a.rtt ? b : a));
+    return localMs + best.offset;
+  };
+  const ping = async () => {
+    const sent = performance.now();
+    const { ok, serverTime } = await ask('party:ping');
+    const took = performance.now() - sent;
+    if (!ok) return;
+    rtt = took;
+    pings = [...pings, { rtt: took, offset: serverTime - (Date.now() - took / 2) }].slice(-16);
+  };
+  const report = () => {
+    const t = steps.at(-1);
+    socket.volatile.emit('party:report', {
+      rev: t?.rev ?? 0, mediaId: t?.mediaId ?? 0, position: 0, buffered: 0, stalled: false, loaded: false,
+      hidden: true, blocked: false, ended: false, cannotPlay: false, rtt,
+    });
+  };
+  const close = async () => {
+    timers.forEach(clearInterval);
+    if (socket.connected) await ask('party:leave').catch(() => {});
+    socket.disconnect();
+  };
+
+  try {
+    await new Promise((resolve, reject) => { socket.once('connect', resolve); socket.once('connect_error', reject); });
+    for (let i = 0; i < 8; i++) await ping();
+    if (!pings.length) throw new Error('the server does not answer party:ping');
+    socket.on('party:timeline', accept);
+    const letIn = new Promise((resolve, reject) => {
+      socket.once('party:approved', resolve);
+      socket.once('party:declined', ({ reason }) => reject(new Error(`not let in: ${reason}`)));
+      socket.once('disconnect', () => reject(new Error('disconnected')));
+    });
+    letIn.catch(() => {}); // also when nobody waits for it
+    let seat = await ask('party:join', { code, name });
+    if (seat.error === 'pending') seat = await letIn;
+    if (!seat.ok) throw new Error(`cannot observe ${code}: ${seat.error}`);
+    seat.snapshot.timelines.forEach(accept);
+    report();
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  timers.push(setInterval(report, 1000), setInterval(() => ping().catch(() => {}), 10_000));
+  return {
+    timeline(serverMs = serverNow()) {
+      if (!socket.connected) throw new Error('the observer is not connected any more');
+      return steps.findLast((s) => s.at <= serverMs) ?? steps[0];
+    },
+    serverNow,
+    close,
+  };
 }

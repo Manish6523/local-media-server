@@ -6,6 +6,8 @@ import { spawn } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { attachParty, probedDurations } from "./lib/party/server";
+import { PING_INTERVAL, PING_TIMEOUT } from "./lib/party/protocol";
 
 if (!process.env.NODE_ENV) {
   (process.env as any).NODE_ENV = process.env.npm_lifecycle_event === 'dev' ? 'development' : 'production';
@@ -273,7 +275,18 @@ app.prepare().then(async () => {
   const io = new SocketIOServer(httpServer, {
     cors: { origin: "*", methods: ["GET", "POST"] },
     transports: ["websocket", "polling"],
+    pingInterval: PING_INTERVAL,
+    pingTimeout: PING_TIMEOUT,
   });
+
+  // Not before Next has loaded .env: these read it when loaded, and so must use the same folder as the pages.
+  const [{ getDb }, { FFPROBE }] = await Promise.all([import("./lib/db"), import("./lib/ffmpeg")]);
+  // One row: getMediaById reads the whole library and looks for every file, on the thread that keeps parties in time.
+  const fileOf = (mediaId: number) => (getDb().sqliteDb
+    .prepare("SELECT filepath FROM media_assets WHERE id = ?").get(mediaId) as { filepath: string } | undefined)?.filepath ?? null;
+  const durations = probedDurations({ ffprobe: FFPROBE, fileOf });
+  attachParty(io, { durationOf: durations.durationOf, mediaExists: (mediaId) => fileOf(mediaId) !== null });
+  process.on("exit", durations.close);
 
   io.on("connection", (socket: Socket) => {
     socket.on("ping", () => {
