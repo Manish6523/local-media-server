@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import type { Socket } from "socket.io-client";
+import { getSession } from "@/lib/party/session";
 
 export interface VoicePeer {
   socketId: string;
@@ -11,11 +11,14 @@ export interface VoicePeer {
   stream: MediaStream | null;
 }
 
-export function useVoiceChat(
-  socket: Socket | null,
-  roomCode: string,
-  isInRoom: boolean
-) {
+/** Over the party's own connection, whose seat says which party. Not kept for later: the next connection joins anew. */
+function signal(event: string, data: object = {}): void {
+  const socket = getSession().socket();
+  if (socket.connected) socket.emit(event, data);
+}
+
+/** `isOnline`: the seat is there and the server knows it. */
+export function useVoiceChat(isInRoom: boolean, isOnline: boolean) {
   const [isVoiceEnabled, setIsVoiceEnabled] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -35,20 +38,12 @@ export function useVoiceChat(
   );
   const prevSpeakingRef = useRef(false);
 
-  // Stable refs for values used inside callbacks
+  // For values used inside callbacks
   const isVoiceEnabledRef = useRef(false);
-  const socketRef = useRef(socket);
-  const roomCodeRef = useRef(roomCode);
 
   useEffect(() => {
     isVoiceEnabledRef.current = isVoiceEnabled;
   }, [isVoiceEnabled]);
-  useEffect(() => {
-    socketRef.current = socket;
-  }, [socket]);
-  useEffect(() => {
-    roomCodeRef.current = roomCode;
-  }, [roomCode]);
 
   // ── Fetch TURN config once ──────────────────────────────────
   useEffect(() => {
@@ -64,6 +59,7 @@ export function useVoiceChat(
   // ── Create a peer connection for a specific peer ────────────
   const createPeerConnection = useCallback(
     (peerId: string, peerName: string): RTCPeerConnection => {
+      peerConnectionsRef.current.get(peerId)?.close();
       const pc = new RTCPeerConnection(iceConfigRef.current || {});
 
       // Add local audio tracks to the connection
@@ -95,9 +91,8 @@ export function useVoiceChat(
 
       // ICE candidate found — send to peer via Socket.io
       pc.onicecandidate = (event) => {
-        if (event.candidate && socketRef.current) {
-          socketRef.current.emit("webrtc-ice-candidate", {
-            roomCode: roomCodeRef.current,
+        if (event.candidate) {
+          signal("webrtc-ice-candidate", {
             targetSocketId: peerId,
             candidate: event.candidate,
           });
@@ -146,10 +141,7 @@ export function useVoiceChat(
 
           if (speaking !== prevSpeakingRef.current) {
             prevSpeakingRef.current = speaking;
-            socketRef.current?.emit("voice-speaking", {
-              roomCode: roomCodeRef.current,
-              isSpeaking: speaking,
-            });
+            signal("voice-speaking", { isSpeaking: speaking });
           }
         }, 100);
       } catch (err) {
@@ -194,9 +186,7 @@ export function useVoiceChat(
       startSpeakingDetection(stream);
 
       // Tell other members we joined voice
-      socketRef.current?.emit("voice-joined", {
-        roomCode: roomCodeRef.current,
-      });
+      signal("voice-joined");
 
       console.log("[Voice] Joined voice chat, mic active");
     } catch (err) {
@@ -205,33 +195,35 @@ export function useVoiceChat(
     }
   }, [startSpeakingDetection]);
 
+  /** From nobody any more. */
+  const closePeers = useCallback(() => {
+    peerConnectionsRef.current.forEach((pc) => pc.close());
+    peerConnectionsRef.current.clear();
+    audioElementsRef.current.forEach((el) => {
+      el.srcObject = null;
+    });
+    audioElementsRef.current.clear();
+    setVoicePeers([]);
+  }, []);
+
   // ── Leave voice chat ────────────────────────────────────────
   const leaveVoice = useCallback(() => {
     // Stop local stream
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
 
-    // Close all peer connections
-    peerConnectionsRef.current.forEach((pc) => pc.close());
-    peerConnectionsRef.current.clear();
-
-    // Stop all remote audio
-    audioElementsRef.current.forEach((el) => {
-      el.srcObject = null;
-    });
-    audioElementsRef.current.clear();
+    closePeers();
 
     // Stop speaking detection
     stopSpeakingDetection();
 
     setIsVoiceEnabled(false);
     isVoiceEnabledRef.current = false;
-    setVoicePeers([]);
     setIsMuted(false);
-    socketRef.current?.emit("voice-left", { roomCode: roomCodeRef.current });
+    signal("voice-left");
 
     console.log("[Voice] Left voice chat");
-  }, [stopSpeakingDetection]);
+  }, [closePeers, stopSpeakingDetection]);
 
   // ── Toggle mute ─────────────────────────────────────────────
   const toggleMute = useCallback(() => {
@@ -241,15 +233,13 @@ export function useVoiceChat(
       track.enabled = !newMuted;
     });
     setIsMuted(newMuted);
-    socketRef.current?.emit("voice-mute-changed", {
-      roomCode: roomCodeRef.current,
-      isMuted: newMuted,
-    });
+    signal("voice-mute-changed", { isMuted: newMuted });
   }, [isMuted]);
 
   // ── Handle incoming WebRTC signals via socket ───────────────
   useEffect(() => {
-    if (!socket || !isInRoom) return;
+    if (!isInRoom) return;
+    const socket = getSession().socket();
 
     // A new peer joined voice — WE initiate the connection to them
     const onPeerJoined = async ({
@@ -277,8 +267,7 @@ export function useVoiceChat(
       // Create and send offer
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      socket.emit("webrtc-offer", {
-        roomCode,
+      signal("webrtc-offer", {
         targetSocketId: socketId,
         offer,
       });
@@ -312,8 +301,7 @@ export function useVoiceChat(
       await pc.setRemoteDescription(new RTCSessionDescription(offer));
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      socket.emit("webrtc-answer", {
-        roomCode,
+      signal("webrtc-answer", {
         targetSocketId: fromSocketId,
         answer,
       });
@@ -422,29 +410,22 @@ export function useVoiceChat(
       socket.off("voice-speaking", onSpeaking);
       socket.off("voice-peer-left", onPeerLeft);
     };
-  }, [socket, isInRoom, roomCode, createPeerConnection]);
+  }, [isInRoom, createPeerConnection]);
 
-  // ── Cleanup on unmount ──────────────────────────────────────
+  // ── A new connection is somebody new to the others ──────────
   useEffect(() => {
+    if (!isOnline || !isInRoom || !isVoiceEnabledRef.current) return;
+    closePeers();
+    signal("voice-joined");
+  }, [isOnline, isInRoom, closePeers]);
+
+  // ── Voice ends with the party, or with the page ─────────────
+  useEffect(() => {
+    if (!isInRoom) return;
     return () => {
-      if (isVoiceEnabledRef.current) {
-        localStreamRef.current?.getTracks().forEach((t) => t.stop());
-        localStreamRef.current = null;
-        peerConnectionsRef.current.forEach((pc) => pc.close());
-        peerConnectionsRef.current.clear();
-        audioElementsRef.current.forEach((el) => {
-          el.srcObject = null;
-        });
-        audioElementsRef.current.clear();
-        if (speakingIntervalRef.current) {
-          clearInterval(speakingIntervalRef.current);
-        }
-        if (audioContextRef.current) {
-          audioContextRef.current.close().catch(() => {});
-        }
-      }
+      if (isVoiceEnabledRef.current) leaveVoice();
     };
-  }, []);
+  }, [isInRoom, leaveVoice]);
 
   return {
     isVoiceEnabled,

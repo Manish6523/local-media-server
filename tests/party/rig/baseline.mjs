@@ -1,5 +1,5 @@
 // Measures today's watch party (before any of this work) with two real browsers, one run per row of
-// section 3 of the design spec, and writes docs/superpowers/plans/watch-party-baseline.md.
+// section 3 of the design spec (it needs the old party, so a checkout from before the switch), and writes docs/superpowers/plans/watch-party-baseline.md.
 //   node tests/party/rig/baseline.mjs [--runs 3] [--rows 1,2,...] [--out file]
 import fs from 'node:fs';
 import os from 'node:os';

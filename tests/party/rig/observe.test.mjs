@@ -1,5 +1,5 @@
 // The observer against the real server: what it says the timeline is, is what pages are judged by.
-// Also the real wiring of the party server (library, ffprobe), and that the old party still works beside it.
+// Also the real wiring of the party server (library, ffprobe), and what old clients are told.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -132,28 +132,21 @@ test('a title the library does not have', async () => {
   assert.equal((await c.ask('party:create', { mediaId: 987654, name: 'x', startPosition: 0 })).error, 'noMedia');
 });
 
-test('the old party works as before, beside the new one, and its quiet clients stay connected', { timeout: 60_000 }, async () => {
+test('a client from before the new party is told to update, is heard in nothing else, and stays connected', { timeout: 60_000 }, async () => {
   const a = await client(undefined);
-  const b = await client(undefined);
-  const made = await a.ask('create-room', { mediaId: 1, hostName: 'Old host' });
-  assert.equal(made.success, true);
-  const joined = await b.ask('join-room', { roomCode: made.roomCode, guestName: 'Old guest' });
-  assert.deepEqual([joined.success, joined.isHost, joined.members.length], [true, false, 2]);
-  assert.equal((await b.ask('get-room-info', { roomCode: made.roomCode })).memberCount, 2);
-  a.socket.emit('party-started', { roomCode: made.roomCode });
-  await until(() => b.last['party-started']);
-  a.socket.emit('playback-event', { roomCode: made.roomCode, type: 'play', currentTime: 3 });
-  assert.equal((await until(() => b.last['playback-sync']?.type === 'play' && b.last['playback-sync'])).currentTime, 3);
-  b.socket.emit('chat-message', { roomCode: made.roomCode, text: 'hello' });
-  await until(() => a.last['new-message']?.text === 'hello');
-  a.socket.emit('ping');
-  await until(() => a.last.pong);
+  const b = await client({ protocol: 2 });
+  for (const event of ['create-room', 'join-room', 'rejoin-room', 'get-room-info', 'list-rooms']) {
+    assert.deepEqual(await a.ask(event, { roomCode: 'ABCDEF', mediaId: 1 }), { success: false, error: 'Update the TV app' });
+    a.socket.emit(event, { roomCode: 'ABCDEF' }); // without a callback
+    a.socket.emit(event);
+  }
   assert.equal((await a.ask('party:list')).error, 'update');
-  const offer = { type: 'offer', sdp: 'x'.repeat(100_000) }; // far more than a voice offer
-  a.socket.emit('webrtc-offer', { roomCode: made.roomCode, targetSocketId: b.socket.id, offer });
-  assert.deepEqual((await until(() => b.last['webrtc-offer'])).offer, offer);
+  for (const event of ['ping', 'party-started', 'playback-event', 'member-ready', 'chat-message', 'approve-join', 'voice-joined', 'webrtc-offer']) {
+    a.socket.emit(event, { roomCode: 'ABCDEF', targetSocketId: b.socket.id, offer: { type: 'offer', sdp: 'x' } });
+  }
   await sleep(12_000);
+  assert.deepEqual([a.last, b.last], [{}, {}]);
   assert.ok(a.socket.connected && b.socket.connected);
-  b.socket.emit('chat-message', { text: 'x'.repeat(300_000) });
-  await until(() => !b.socket.connected);
+  a.socket.emit('create-room', { text: 'x'.repeat(300_000) });
+  await until(() => !a.socket.connected);
 });

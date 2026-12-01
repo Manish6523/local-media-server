@@ -18,10 +18,10 @@ export const BITS = 16;
  * Returns a promise of the path (with `.child`, the ffmpeg process, while it is being made). A clip that was
  * not finished is never left in the cache: it is written to a temporary name and renamed.
  */
-export function makeClip({ seconds, kbps = 4000, audio = 'aac', container = 'mp4' }) {
+export function makeClip({ seconds, kbps = 4000, audio = 'aac', container = 'mp4', tracks = 1 }) {
   const dir = path.join(RIG_DIR, 'clips');
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `clip-${seconds}s-${kbps}k-${audio}.${container}`);
+  const file = path.join(dir, `clip-${seconds}s-${kbps}k-${audio}${tracks > 1 ? `-${tracks}a` : ''}.${container}`);
   if (fs.existsSync(file)) return Object.assign(Promise.resolve(file), { child: null });
 
   const boxes = Array.from({ length: BITS }, (_, i) =>
@@ -30,7 +30,9 @@ export function makeClip({ seconds, kbps = 4000, audio = 'aac', container = 'mp4
     `drawbox=x=0:y=0:w=640:h=${CELL}:color=black:t=fill`, ...boxes, 'format=yuv420p'].join(',');
   const rate = `${kbps}k`;
   const args = ['-y', '-v', 'error', '-f', 'lavfi', '-i', video];
-  if (audio !== 'none') args.push('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000');
+  // Track n sounds at 440 n Hz.
+  if (audio !== 'none') for (let n = 1; n <= tracks; n++) args.push('-f', 'lavfi', '-i', `sine=frequency=${440 * n}:sample_rate=48000`);
+  if (tracks > 1) for (let n = 0; n <= tracks; n++) args.push('-map', String(n));
   args.push('-t', String(seconds), '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', rate, '-minrate', rate,
     '-maxrate', rate, '-bufsize', rate, '-x264-params', 'nal-hrd=cbr:force-cfr=1',
     '-g', String(FPS * 2), '-keyint_min', String(FPS * 2), '-sc_threshold', '0');

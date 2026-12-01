@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X, Users, Copy, Check, Loader2, Search, Play, Tv, ChevronLeft, Film, Sparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useWatchParty } from "@/hooks/useWatchParty";
+import { reasonOf, rememberedName, rememberName, useWatchParty } from "@/hooks/useWatchParty";
+import { getSession } from "@/lib/party/session";
 import MembersList from "./MembersList";
 
 interface MediaItem {
@@ -18,13 +19,13 @@ interface MediaItem {
 }
 
 interface ActiveRoom {
-  roomCode: string;
+  code: string;
   mediaId: number;
   hostName: string;
   memberCount: number;
-  mediaTitle?: string;
-  mediaPoster?: string;
 }
+
+const LIST_INTERVAL = 5000;
 
 type Tab = "create" | "join";
 type CreateStep = "browse" | "episodes" | "name" | "ready";
@@ -39,7 +40,7 @@ export default function WatchPartyModal({
   initialMedia?: MediaItem | null;
 }) {
   const router = useRouter();
-  const { createRoom, listRooms, members, isConnected, emitPartyStart } = useWatchParty(isOpen);
+  const { room, members } = useWatchParty();
 
   const [tab, setTab] = useState<Tab>("create");
   const [createStep, setCreateStep] = useState<CreateStep>("browse");
@@ -52,14 +53,15 @@ export default function WatchPartyModal({
   const [hostName, setHostName] = useState("");
   const [roomCode, setRoomCode] = useState("");
   const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
   const [copied, setCopied] = useState(false);
   const [browseTab, setBrowseTab] = useState<"movies" | "series">("movies");
 
   // Join tab state
-  const [activeRooms, setActiveRooms] = useState<ActiveRoom[]>([]);
+  const [activeRooms, setActiveRooms] = useState<ActiveRoom[] | null>(null);
   const [joinCode, setJoinCode] = useState("");
   const [joinName, setJoinName] = useState("");
-  const [loadingRooms, setLoadingRooms] = useState(false);
 
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -73,27 +75,32 @@ export default function WatchPartyModal({
       .catch(() => {});
   }, [isOpen]);
 
-  // Fetch active rooms when opening join tab
+  // Active rooms, while the join tab is open
   useEffect(() => {
-    if (!isOpen || tab !== "join" || !isConnected) return;
-    setLoadingRooms(true);
-    listRooms().then(async (rooms) => {
-      const enriched: ActiveRoom[] = await Promise.all(
-        rooms.map(async (r) => {
-          try {
-            const res = await fetch(`/api/media?id=${r.mediaId}`);
-            if (res.ok) {
-              const data = await res.json();
-              return { ...r, mediaTitle: data.title, mediaPoster: data.poster };
-            }
-          } catch {}
-          return { ...r, mediaTitle: "Unknown", mediaPoster: "" };
-        })
-      );
-      setActiveRooms(enriched);
-      setLoadingRooms(false);
-    });
-  }, [isOpen, tab, isConnected]);
+    if (!isOpen || tab !== "join") return;
+    let isOver = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const ask = async () => {
+      const ack = await getSession().list();
+      if (isOver) return;
+      if (ack.ok) setActiveRooms(ack.rooms as ActiveRoom[]);
+      timer = setTimeout(ask, LIST_INTERVAL);
+    };
+    ask();
+    return () => {
+      isOver = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, tab]);
+
+  // To the player once the room has really started
+  const here = room !== null && room.code === roomCode ? room : null;
+  const isStarted = isOpen && starting && here?.status === "started";
+  useEffect(() => {
+    if (!isStarted) return;
+    onClose();
+    router.push(`/watch/${roomCode}`);
+  }, [isStarted, roomCode, onClose, router]);
 
   // Reset on open
   useEffect(() => {
@@ -108,9 +115,13 @@ export default function WatchPartyModal({
       }
       setSelectedSeries(null);
       // Pre-fill name from previous session
-      const savedName = typeof window !== "undefined" ? sessionStorage.getItem("wp_name") || "" : "";
+      const savedName = rememberedName();
       setHostName(savedName);
       setRoomCode("");
+      setCreating(false);
+      setError(null);
+      setStarting(false);
+      setActiveRooms(null);
       setJoinCode("");
       setJoinName(savedName);
       setSearchQuery("");
@@ -184,31 +195,42 @@ export default function WatchPartyModal({
   };
 
   const handleCreate = async () => {
-    if (!selectedMedia || !hostName.trim()) return;
+    if (!selectedMedia || !hostName.trim() || creating) return;
     setCreating(true);
-    const result = await createRoom(selectedMedia.id, hostName.trim());
-    if (result.success && result.roomCode) {
-      setRoomCode(result.roomCode);
-      setCreateStep("ready");
-      sessionStorage.setItem("wp_name", hostName.trim());
-      sessionStorage.setItem("wp_isHost", "true");
-    }
+    setError(null);
+    const ack = await getSession().create(selectedMedia.id, hostName.trim(), 0);
     setCreating(false);
+    if (!ack.ok) {
+      if (ack.error !== "cancelled") setError(reasonOf(ack.error));
+      return;
+    }
+    rememberName(hostName.trim());
+    setRoomCode(ack.code as string);
+    setCreateStep("ready");
   };
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(shareLink);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleStart = () => {
+    setStarting(true);
+    getSession().start();
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(shareLink);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch { /* not on every address */ }
   };
 
   const handleJoin = () => {
     if (!joinCode.trim() || !joinName.trim()) return;
-    sessionStorage.setItem("wp_name", joinName.trim());
-    sessionStorage.setItem("wp_isHost", "false");
+    rememberName(joinName.trim());
     onClose();
     router.push(`/join/${joinCode.trim().toUpperCase()}`);
   };
+
+  const shown = here ? members : [];
+  const rooms = activeRooms?.map((r) => ({ ...r, media: mediaList.find((m) => m.id === r.mediaId) })) ?? null;
 
   const handleJoinRoom = (code: string) => {
     setJoinCode(code);
@@ -456,6 +478,8 @@ export default function WatchPartyModal({
                     />
                   </div>
 
+                  {error && <p className="text-red-400 text-xs">{error}</p>}
+
                   <button
                     onClick={handleCreate}
                     disabled={!hostName.trim() || creating}
@@ -496,14 +520,17 @@ export default function WatchPartyModal({
                   {/* Members */}
                   <div className="glass-card p-4 rounded-xl">
                     <p className="text-white/30 text-[11px] font-bold uppercase tracking-widest mb-3">
-                      {members.length <= 1 ? "Waiting for friends..." : `${members.length} in room`}
+                      {shown.length <= 1 ? "Waiting for friends..." : `${shown.length} in room`}
                     </p>
-                    <MembersList members={members} />
+                    <MembersList members={shown} />
                   </div>
 
+                  {!here && <p className="text-red-400 text-xs">{reasonOf("noRoom")}</p>}
+
                   <button
-                    onClick={() => { emitPartyStart(roomCode); onClose(); router.push(`/watch/${roomCode}`); }}
-                    className="w-full bg-white hover:bg-white/90 text-black font-bold py-3.5 rounded-full transition-all shadow-[0_0_30px_rgba(255,255,255,0.1)] hover:shadow-[0_0_40px_rgba(255,255,255,0.2)] flex items-center justify-center gap-2.5"
+                    onClick={handleStart}
+                    disabled={!here}
+                    className="w-full bg-white hover:bg-white/90 disabled:opacity-40 text-black font-bold py-3.5 rounded-full transition-all shadow-[0_0_30px_rgba(255,255,255,0.1)] hover:shadow-[0_0_40px_rgba(255,255,255,0.2)] flex items-center justify-center gap-2.5"
                   >
                     <Play className="w-4 h-4 fill-black" /> Start Watching
                   </button>
@@ -547,12 +574,12 @@ export default function WatchPartyModal({
                   Active Rooms
                   <span className="flex-1 h-[1px] bg-white/10" />
                 </p>
-                {loadingRooms ? (
+                {rooms === null ? (
                   <div className="flex flex-col items-center justify-center py-8 gap-3">
                     <Loader2 className="w-6 h-6 text-white/20 animate-spin" />
                     <p className="text-white/20 text-xs">Scanning for rooms...</p>
                   </div>
-                ) : activeRooms.length === 0 ? (
+                ) : rooms.length === 0 ? (
                   <div className="glass-card p-6 text-center rounded-xl">
                     <Users className="w-8 h-8 text-white/10 mx-auto mb-2" />
                     <p className="text-white/20 text-sm font-medium">No active rooms right now</p>
@@ -560,28 +587,28 @@ export default function WatchPartyModal({
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {activeRooms.map((room) => (
+                    {rooms.map((room) => (
                       <button
-                        key={room.roomCode}
-                        onClick={() => handleJoinRoom(room.roomCode)}
+                        key={room.code}
+                        onClick={() => handleJoinRoom(room.code)}
                         className={`w-full flex items-center gap-3.5 p-3.5 rounded-xl transition-all duration-200 ${
-                          joinCode === room.roomCode
+                          joinCode === room.code
                             ? "glass-glow bg-white/[0.06]"
                             : "glass-card hover:bg-white/[0.06]"
                         }`}
                       >
-                        {room.mediaPoster ? (
-                          <img src={room.mediaPoster} alt="" className="w-10 h-14 rounded-lg object-cover shrink-0 border border-white/[0.06]" />
+                        {room.media?.poster ? (
+                          <img src={room.media.poster} alt="" className="w-10 h-14 rounded-lg object-cover shrink-0 border border-white/[0.06]" />
                         ) : (
                           <div className="w-10 h-14 bg-white/5 rounded-lg flex items-center justify-center shrink-0 border border-white/[0.06]">
                             <Play className="w-4 h-4 text-white/15" />
                           </div>
                         )}
                         <div className="flex-1 text-left min-w-0">
-                          <p className="text-white text-sm font-semibold truncate">{room.mediaTitle}</p>
+                          <p className="text-white text-sm font-semibold truncate">{room.media?.title ?? "Unknown"}</p>
                           <p className="text-white/30 text-xs font-medium mt-0.5">Hosted by {room.hostName} · {room.memberCount} watching</p>
                         </div>
-                        <span className="text-white/20 text-[11px] font-mono font-bold shrink-0 glass-card px-2 py-1 rounded-md">{room.roomCode}</span>
+                        <span className="text-white/20 text-[11px] font-mono font-bold shrink-0 glass-card px-2 py-1 rounded-md">{room.code}</span>
                       </button>
                     ))}
                   </div>

@@ -4,20 +4,19 @@ import { useState, useRef, useEffect } from "react";
 import {
   Send,
   X,
-  MessageCircle,
   Mic,
   MicOff,
   Phone,
   PhoneOff,
   Copy,
   Check,
-  Crown,
   Users,
   Radio,
   Sparkles,
 } from "lucide-react";
 import MembersList from "./MembersList";
-import type { PublicMember, ChatMessage } from "@/hooks/useWatchParty";
+import type { PublicMember } from "@/lib/party/protocol";
+import type { ChatMessage } from "@/lib/party/session";
 import type { VoicePeer } from "@/hooks/useVoiceChat";
 
 interface ChatPanelProps {
@@ -25,7 +24,8 @@ interface ChatPanelProps {
   onClose: () => void;
   members: PublicMember[];
   messages: ChatMessage[];
-  onSendMessage: (text: string) => void;
+  /** Whether it was sent. */
+  onSendMessage: (text: string) => Promise<boolean>;
   isConnected: boolean;
   roomCode?: string | null;
   isHost?: boolean;
@@ -81,6 +81,7 @@ export default function ChatPanel({
 }: ChatPanelProps) {
   const [text, setText] = useState("");
   const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -91,15 +92,23 @@ export default function ChatPanel({
     }
   }, [messages.length, isOpen]);
 
-  const handleSend = () => {
-    if (!text.trim() || !isConnected) return;
-    onSendMessage(text.trim());
+  const send = async (message: string) => {
+    setFailed(false);
+    const sent = await onSendMessage(message);
+    if (!sent) setFailed(true);
+    return sent;
+  };
+
+  const handleSend = async () => {
+    const message = text.trim();
+    if (!message || !isConnected) return;
     setText("");
+    if (!(await send(message))) setText((now) => now || message); // unless something else is being written
   };
 
   const handleReaction = (emoji: string) => {
     if (!isConnected) return;
-    onSendMessage(emoji);
+    send(emoji);
   };
 
   const handleCopyCode = async () => {
@@ -363,6 +372,7 @@ export default function ChatPanel({
 
       {/* ── INPUT BAR ── */}
       <div className="p-3 bg-white/[0.03]">
+        {failed && <p className="text-red-300 text-[11px] px-3 pb-1.5">Message not sent</p>}
         <div className="glass-md rounded-full px-3 py-1 flex items-center gap-2 border border-white/15 focus-within:border-violet-400/60 transition-all">
           <input
             type="text"

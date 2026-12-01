@@ -4,7 +4,8 @@ import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X, Copy, Check, Users, Loader2 } from "lucide-react";
 import MembersList from "./MembersList";
-import { useWatchParty } from "@/hooks/useWatchParty";
+import { reasonOf, rememberName, useWatchParty } from "@/hooks/useWatchParty";
+import { getSession } from "@/lib/party/session";
 
 interface CreateRoomModalProps {
   isOpen: boolean;
@@ -18,12 +19,14 @@ interface CreateRoomModalProps {
 export default function CreateRoomModal({
   isOpen, onClose, mediaId, mediaTitle, mediaPoster, onStartWatching,
 }: CreateRoomModalProps) {
-  const { createRoom, members, isConnected } = useWatchParty(isOpen); // connect only when modal opens
+  const { room, members } = useWatchParty();
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState("");
   const [roomCode, setRoomCode] = useState("");
   const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [starting, setStarting] = useState(false);
 
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -35,8 +38,19 @@ export default function CreateRoomModal({
       setName("");
       setRoomCode("");
       setCreating(false);
+      setError(null);
+      setStarting(false);
     }
   }, [isOpen]);
+
+  // To the player once the room has really started
+  const here = room !== null && room.code === roomCode ? room : null;
+  const isStarted = isOpen && starting && here?.status === "started";
+  useEffect(() => {
+    if (!isStarted) return;
+    onClose();
+    onStartWatching(roomCode);
+  }, [isStarted, roomCode, onClose, onStartWatching]);
 
   if (!isOpen || !mounted) return null;
 
@@ -45,24 +59,34 @@ export default function CreateRoomModal({
     : "";
 
   const handleCreate = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || creating) return;
     setCreating(true);
-    const result = await createRoom(mediaId, name.trim());
-    if (result.success && result.roomCode) {
-      setRoomCode(result.roomCode);
-      setStep(2);
-      // Store name for the watch page
-      sessionStorage.setItem("wp_name", name.trim());
-      sessionStorage.setItem("wp_isHost", "true");
-    }
+    setError(null);
+    const ack = await getSession().create(mediaId, name.trim(), 0);
     setCreating(false);
+    if (!ack.ok) {
+      if (ack.error !== "cancelled") setError(reasonOf(ack.error));
+      return;
+    }
+    rememberName(name.trim());
+    setRoomCode(ack.code as string);
+    setStep(2);
   };
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(shareLink);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleStart = () => {
+    setStarting(true);
+    getSession().start();
   };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(shareLink);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch { /* not on every address */ }
+  };
+
+  const shown = here ? members : [];
 
   const modal = (
     <div 
@@ -97,6 +121,7 @@ export default function CreateRoomModal({
                 autoFocus
                 className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-3 text-white text-sm focus:outline-none focus:border-white/30 transition-colors"
               />
+              {error && <p className="text-[#E50914] text-xs">{error}</p>}
               <button
                 onClick={handleCreate}
                 disabled={!name.trim() || creating}
@@ -143,15 +168,17 @@ export default function CreateRoomModal({
               {/* Members */}
               <div>
                 <p className="text-white/40 text-xs mb-2">
-                  {members.length === 1 ? "Waiting for friends..." : `${members.length} in room`}
+                  {shown.length <= 1 ? "Waiting for friends..." : `${shown.length} in room`}
                 </p>
-                <MembersList members={members} />
+                <MembersList members={shown} />
               </div>
 
               {/* Start */}
+              {!here && <p className="text-[#E50914] text-xs">{reasonOf("noRoom")}</p>}
               <button
-                onClick={() => onStartWatching(roomCode)}
-                className="w-full bg-[#E50914] hover:bg-[#f6121d] text-white font-medium py-3 rounded-lg transition-colors"
+                onClick={handleStart}
+                disabled={!here}
+                className="w-full bg-[#E50914] hover:bg-[#f6121d] disabled:opacity-50 text-white font-medium py-3 rounded-lg transition-colors"
               >
                 Start Watching
               </button>

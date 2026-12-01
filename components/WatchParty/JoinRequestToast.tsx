@@ -3,19 +3,25 @@
 import { useEffect, useState } from "react";
 import { Check, X, UserPlus } from "lucide-react";
 
-export interface JoinRequest {
+interface JoinRequest {
   requestId: string;
-  guestName: string;
-  timestamp: number;
+  name: string;
 }
 
 interface JoinRequestToastProps {
   requests: JoinRequest[];
+  /** Why the last answer was refused. */
+  notice: string | null;
   onApprove: (requestId: string) => void;
   onDecline: (requestId: string) => void;
 }
 
 const TIMEOUT_MS = 30000;
+
+const NOTICES: Record<string, string> = {
+  full: "The party is full.",
+  busy: "Too fast. Try again in a moment.",
+};
 
 function SingleToast({
   request,
@@ -35,18 +41,12 @@ function SingleToast({
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // Countdown progress bar
+  // Countdown progress bar, from when the request came
   useEffect(() => {
-    const elapsed = Date.now() - request.timestamp;
-    const remaining = Math.max(0, TIMEOUT_MS - elapsed);
-    const startPct = (remaining / TIMEOUT_MS) * 100;
-    setProgress(startPct);
-
+    const cameAt = performance.now();
     let animFrame: number;
     const animate = () => {
-      const now = Date.now();
-      const e = now - request.timestamp;
-      const pct = Math.max(0, ((TIMEOUT_MS - e) / TIMEOUT_MS) * 100);
+      const pct = Math.max(0, (1 - (performance.now() - cameAt) / TIMEOUT_MS) * 100);
       setProgress(pct);
       if (pct > 0) {
         animFrame = requestAnimationFrame(animate);
@@ -54,7 +54,7 @@ function SingleToast({
     };
     animFrame = requestAnimationFrame(animate);
     return () => cancelAnimationFrame(animFrame);
-  }, [request.timestamp]);
+  }, []);
 
   return (
     <div
@@ -77,7 +77,7 @@ function SingleToast({
 
           <div className="flex-1 min-w-0">
             <p className="text-white text-sm font-bold truncate">
-              {request.guestName}
+              {request.name}
             </p>
             <p className="text-white/50 text-xs mt-0.5">
               knocking to join watch party
@@ -117,10 +117,11 @@ function SingleToast({
 
 export default function JoinRequestToast({
   requests,
+  notice,
   onApprove,
   onDecline,
 }: JoinRequestToastProps) {
-  if (requests.length === 0) return null;
+  if (requests.length === 0 && notice === null) return null;
 
   return (
     <div className="absolute top-20 right-6 z-50 flex flex-col gap-2.5 pointer-events-auto">
@@ -132,6 +133,11 @@ export default function JoinRequestToast({
           onDecline={onDecline}
         />
       ))}
+      {notice !== null && (
+        <div className="glass-md border border-white/20 rounded-2xl px-4 py-2.5 text-white/80 text-xs shadow-2xl" style={{ width: 310 }}>
+          {NOTICES[notice] ?? "That did not work. Please try again."}
+        </div>
+      )}
     </div>
   );
 }

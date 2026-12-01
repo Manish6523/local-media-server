@@ -1,187 +1,132 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { Users, Loader2, AlertCircle, LogOut, WifiOff, RefreshCw, XCircle } from "lucide-react";
-import { useWatchParty, PublicMember } from "@/hooks/useWatchParty";
+import { reasonOf, rememberedName, rememberName, useWatchParty } from "@/hooks/useWatchParty";
+import { getSession } from "@/lib/party/session";
 import MembersList from "@/components/WatchParty/MembersList";
 
-type JoinState = 'INITIAL' | 'LOBBY' | 'PENDING' | 'DECLINED';
+interface RoomInfo {
+  mediaId: number;
+  hostName: string;
+  members: { name: string; isHost: boolean }[];
+  status: string;
+}
+
+/** Time to say "not me" before the remembered name is used. */
+const AUTO_JOIN_AFTER = 600;
+const RETRY_AFTER = 1000;
+
+const REFUSALS: Record<string, string> = {
+  declined: "The host declined your request to join.",
+  timeout: "The host didn't respond in time.",
+  full: reasonOf("full"),
+  busy: reasonOf("busy"),
+};
 
 export default function JoinRoomPage() {
   const params = useParams();
   const router = useRouter();
   const roomCode = (params.roomCode as string).toUpperCase();
-  const {
-    getRoomInfo,
-    joinRoom: wpJoinRoom,
-    isConnected,
-    members: liveMembers,
-    socket,
-    cancelJoinRequest,
-  } = useWatchParty(true);
+  const { connection, room, members, pending, ended } = useWatchParty();
+  const here = room?.code === roomCode ? room : null;
 
   const [name, setName] = useState("");
-  const [showNameInput, setShowNameInput] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [joinState, setJoinState] = useState<JoinState>('INITIAL');
-  const [declineReason, setDeclineReason] = useState("");
-  const [roomInfo, setRoomInfo] = useState<{
-    mediaId: number;
-    hostName: string;
-    members: PublicMember[];
-    status: string;
-  } | null>(null);
-  
-  const [mediaTitle, setMediaTitle] = useState("");
-  const [mediaPoster, setMediaPoster] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [info, setInfo] = useState<RoomInfo | "missing" | "unreachable" | null>(null);
+  const [media, setMedia] = useState<{ title: string; poster: string } | null>(null);
   const [autoJoining, setAutoJoining] = useState(false);
-  const [disconnected, setDisconnected] = useState(false);
-  
-  const hasAutoJoined = useRef(false);
-  const hasNavigated = useRef(false);
+  const [asked, setAsked] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  // Fetch room info on mount
+  // What party this is
   useEffect(() => {
-    if (!isConnected) return;
-    (async () => {
-      const info = await getRoomInfo(roomCode);
-      if (!info.success) {
-        setError(info.error || "Room not found");
-        setLoading(false);
-        return;
-      }
-      setRoomInfo({
-        mediaId: info.mediaId!,
-        hostName: info.hostName!,
-        members: info.members!,
-        status: info.status || 'waiting',
-      });
-
-      try {
-        const res = await fetch(`/api/media?id=${info.mediaId}`);
-        if (res.ok) {
-          const data = await res.json();
-          setMediaTitle(data.title || "Unknown");
-          setMediaPoster(data.poster || "");
-        }
-      } catch {}
-      setLoading(false);
-    })();
-  }, [isConnected, roomCode, getRoomInfo]);
-
-  // Auto-join if name exists
-  useEffect(() => {
-    if (loading || !roomInfo || hasAutoJoined.current) return;
-    const savedName = sessionStorage.getItem("wp_name");
-    if (savedName) {
-      hasAutoJoined.current = true;
-      setName(savedName);
-      setAutoJoining(true);
-      setTimeout(() => {
-        doJoin(savedName);
-      }, 600);
-    } else {
-      setShowNameInput(true);
-    }
-  }, [loading, roomInfo]);
-
-  // Listen for socket events for knock-to-join
-  useEffect(() => {
-    if (!socket) return;
-
-    const handleJoinApproved = () => {
-      console.log('[Guest] Join request approved!');
-      sessionStorage.setItem("wp_already_joined", "true");
-      sessionStorage.setItem("wp_roomCode", roomCode);
-      if (!hasNavigated.current) {
-        hasNavigated.current = true;
-        router.push(`/watch/${roomCode}`);
-      }
-    };
-
-    const handleJoinDeclined = (data: { reason: string }) => {
-      console.log('[Guest] Join request declined:', data.reason);
-      setJoinState('DECLINED');
-      if (data.reason === 'timeout') {
-        setDeclineReason("The host didn't respond in time.");
+    let isOver = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const ask = async () => {
+      const ack = await getSession().info(roomCode);
+      if (isOver) return;
+      if (ack.ok) {
+        setInfo(ack as unknown as RoomInfo);
+        const saved = rememberedName();
+        setName(saved);
+        setAutoJoining(saved !== "");
+      } else if (ack.error === "noRoom" || ack.error === "invalid") {
+        setInfo("missing");
       } else {
-        setDeclineReason("The host declined your request to join.");
+        setInfo("unreachable");
+        timer = setTimeout(ask, RETRY_AFTER);
       }
     };
-
-    const handlePartyStarted = () => {
-      if (joinState === 'LOBBY' && !hasNavigated.current) {
-        console.log('[Guest] Party started! Navigating to player...');
-        hasNavigated.current = true;
-        router.push(`/watch/${roomCode}`);
-      }
-    };
-
-    socket.on('join-approved', handleJoinApproved);
-    socket.on('join-declined', handleJoinDeclined);
-    socket.on('party-started', handlePartyStarted);
-    
+    ask();
     return () => {
-      socket.off('join-approved', handleJoinApproved);
-      socket.off('join-declined', handleJoinDeclined);
-      socket.off('party-started', handlePartyStarted);
+      isOver = true;
+      clearTimeout(timer);
     };
-  }, [socket, roomCode, router, joinState]);
+  }, [roomCode]);
 
-  // Track disconnection
+  const known = typeof info === "object" ? info : null;
+  const mediaId = here?.mediaId || known?.mediaId;
   useEffect(() => {
-    if (joinState === 'LOBBY' && !isConnected) {
-      setDisconnected(true);
-    }
-    if (joinState === 'LOBBY' && isConnected && disconnected) {
-      setDisconnected(false);
-    }
-  }, [joinState, isConnected, disconnected]);
+    if (!mediaId) return;
+    let isOver = false;
+    fetch(`/api/media?id=${mediaId}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => { if (data && !isOver) setMedia({ title: data.title || "Unknown", poster: data.poster || "" }); })
+      .catch(() => {});
+    return () => { isOver = true; };
+  }, [mediaId]);
 
-  const doJoin = useCallback(async (joinName: string) => {
-    if (!joinName.trim()) return;
-    sessionStorage.setItem("wp_name", joinName.trim());
-    sessionStorage.setItem("wp_isHost", "false");
-
-    const result = await wpJoinRoom(roomCode, joinName.trim());
+  const join = useCallback(async (raw: string) => {
+    const joinName = raw.trim();
+    if (!joinName) return;
+    rememberName(joinName);
+    setError(null);
+    setAsked(true);
+    const ack = await getSession().join(roomCode, joinName);
     setAutoJoining(false);
-    setShowNameInput(false);
+    if (ack.ok || ack.error === "pending" || ack.error === "cancelled") return;
+    if (ack.error === "noRoom") setInfo("missing");
+    else setError(reasonOf(ack.error));
+  }, [roomCode]);
 
-    if (result.success) {
-      setJoinState('LOBBY');
-      sessionStorage.setItem("wp_already_joined", "true");
-      sessionStorage.setItem("wp_roomCode", roomCode);
-    } else if (result.status === 'pending') {
-      setJoinState('PENDING');
-    } else {
-      setError(result.error || "Failed to join room");
-      setShowNameInput(true);
-    }
-  }, [roomCode, wpJoinRoom]);
+  useEffect(() => {
+    if (!autoJoining) return;
+    const timer = setTimeout(() => join(name), AUTO_JOIN_AFTER);
+    return () => clearTimeout(timer);
+  }, [autoJoining, name, join]);
 
-  const handleJoin = () => doJoin(name);
+  // Started, or let in. It takes the place of this page, so that going back leaves the party.
+  const isStarted = here?.status === "started";
+  useEffect(() => {
+    if (isStarted) router.replace(`/watch/${roomCode}`);
+  }, [isStarted, roomCode, router]);
+
+  const handleJoin = () => join(name);
 
   const handleChangeName = () => {
-    hasAutoJoined.current = true;
+    getSession().cancelJoin();
     setAutoJoining(false);
-    setShowNameInput(true);
   };
 
-  const handleLeave = () => router.push("/");
-  
-  const handleCancelRequest = () => {
-    cancelJoinRequest(roomCode);
+  const handleLeave = () => {
+    getSession().leave();
     router.push("/");
   };
 
-  const handleRetry = () => {
-    setDisconnected(false);
-    window.location.reload();
+  const handleCancelRequest = () => {
+    getSession().cancelJoin();
+    router.push("/");
   };
 
-  const displayMembers = liveMembers.length > 0 ? liveMembers : roomInfo?.members || [];
+  const handleRetry = () => window.location.reload();
+
+  const mediaTitle = media?.title ?? "";
+  const mediaPoster = media?.poster ?? "";
+  const displayMembers = here ? members : known?.members ?? [];
+  const hostName = displayMembers.find((m) => m.isHost)?.name ?? known?.hostName ?? "the host";
+  const refusal = asked && ended ? REFUSALS[ended] : undefined;
+  const isMissing = info === "missing" || (asked && ended === "ended");
 
   return (
     <div className="min-h-screen bg-[#141414] flex items-center justify-center p-4">
@@ -191,12 +136,27 @@ export default function JoinRoomPage() {
           <p className="text-white/40 text-sm mt-1">Watch Party</p>
         </div>
 
-        {loading ? (
+        {here === null && (ended === "replaced" || ended === "update") ? (
+          <div className="bg-[#1a1a1a] border border-white/10 rounded-xl p-8 text-center space-y-4">
+            <AlertCircle className="w-12 h-12 text-[#E50914] mx-auto" />
+            <p className="text-white font-medium">
+              {ended === "update" ? "VidLock was updated." : "This watch party is open in another tab."}
+            </p>
+            <button
+              onClick={ended === "update" ? handleRetry : () => getSession().resume(roomCode)}
+              className="text-[#E50914] hover:text-[#f6121d] text-sm transition-colors"
+            >
+              {ended === "update" ? "Reload" : "Use this tab"}
+            </button>
+          </div>
+        ) : here === null && !isMissing && !pending && known === null ? (
           <div className="bg-[#1a1a1a] border border-white/10 rounded-xl p-8 flex flex-col items-center gap-3">
             <Loader2 className="w-8 h-8 text-white/50 animate-spin" />
-            <p className="text-white/50 text-sm">Loading room...</p>
+            <p className="text-white/50 text-sm">
+              {info === "unreachable" ? "The server cannot be reached. Trying again..." : "Loading room..."}
+            </p>
           </div>
-        ) : error && !roomInfo ? (
+        ) : here === null && isMissing ? (
           <div className="bg-[#1a1a1a] border border-white/10 rounded-xl p-8 text-center space-y-4">
             <AlertCircle className="w-12 h-12 text-[#E50914] mx-auto" />
             <p className="text-white font-medium">Room Not Found</p>
@@ -205,7 +165,7 @@ export default function JoinRoomPage() {
               ← Go to home
             </button>
           </div>
-        ) : joinState === 'LOBBY' ? (
+        ) : here ? (
           /* ═══ STATE: LOBBY ═══ */
           <div className="bg-[#1a1a1a] border border-white/10 rounded-xl overflow-hidden">
             {mediaPoster ? (
@@ -214,13 +174,13 @@ export default function JoinRoomPage() {
                 <div className="absolute inset-0 bg-gradient-to-t from-[#1a1a1a] via-[#1a1a1a]/60 to-transparent" />
                 <div className="absolute bottom-4 left-5 right-5">
                   <p className="text-white font-semibold text-lg">{mediaTitle}</p>
-                  <p className="text-white/40 text-xs mt-0.5">Hosted by {roomInfo?.hostName}</p>
+                  <p className="text-white/40 text-xs mt-0.5">Hosted by {hostName}</p>
                 </div>
               </div>
             ) : (
               <div className="p-5 border-b border-white/10">
                 <p className="text-white font-semibold">{mediaTitle || "Watch Party"}</p>
-                <p className="text-white/40 text-xs">Hosted by {roomInfo?.hostName}</p>
+                <p className="text-white/40 text-xs">Hosted by {hostName}</p>
               </div>
             )}
 
@@ -230,7 +190,7 @@ export default function JoinRoomPage() {
                 <p className="text-white text-2xl font-mono font-bold tracking-[0.2em]">{roomCode}</p>
               </div>
 
-              {disconnected ? (
+              {connection !== "online" ? (
                 <div className="bg-red-500/10 border border-red-500/20 rounded-lg p-4 text-center space-y-3">
                   <WifiOff className="w-8 h-8 text-red-400 mx-auto" />
                   <p className="text-red-300 text-sm font-medium">Connection lost</p>
@@ -238,6 +198,13 @@ export default function JoinRoomPage() {
                     <RefreshCw className="w-3.5 h-3.5" /> Retry
                   </button>
                 </div>
+              ) : here.isHost && !isStarted ? (
+                <button
+                  onClick={() => getSession().start()}
+                  className="w-full bg-[#E50914] hover:bg-[#f6121d] text-white font-medium py-3 rounded-lg transition-colors"
+                >
+                  Start Watching
+                </button>
               ) : (
                 <div className="text-center py-4 space-y-2">
                   <div className="flex justify-center">
@@ -260,7 +227,7 @@ export default function JoinRoomPage() {
               </button>
             </div>
           </div>
-        ) : joinState === 'PENDING' ? (
+        ) : pending ? (
           /* ═══ STATE: PENDING (KNOCK) ═══ */
           <div className="bg-[#1a1a1a] border border-white/10 rounded-xl p-8 text-center space-y-6">
             <div className="relative w-16 h-16 mx-auto">
@@ -273,7 +240,7 @@ export default function JoinRoomPage() {
             <div className="space-y-2">
               <h2 className="text-white font-medium text-lg">Request Sent</h2>
               <p className="text-white/50 text-sm max-w-[250px] mx-auto">
-                Waiting for {roomInfo?.hostName} to let you in. The party is already in progress.
+                Waiting for {hostName} to let you in. The party is already in progress.
               </p>
             </div>
 
@@ -281,7 +248,7 @@ export default function JoinRoomPage() {
               Cancel request
             </button>
           </div>
-        ) : joinState === 'DECLINED' ? (
+        ) : refusal ? (
           /* ═══ STATE: DECLINED ═══ */
           <div className="bg-[#1a1a1a] border border-white/10 rounded-xl p-8 text-center space-y-6">
             <XCircle className="w-16 h-16 text-white/20 mx-auto" />
@@ -289,7 +256,7 @@ export default function JoinRoomPage() {
             <div className="space-y-2">
               <h2 className="text-white font-medium text-lg">Request Declined</h2>
               <p className="text-white/50 text-sm max-w-[250px] mx-auto">
-                {declineReason}
+                {refusal}
               </p>
             </div>
 
@@ -306,27 +273,27 @@ export default function JoinRoomPage() {
                 <div className="absolute inset-0 bg-gradient-to-t from-[#1a1a1a] to-transparent" />
                 <div className="absolute bottom-4 left-4">
                   <div className="flex items-center gap-2 mb-1">
-                    {roomInfo?.status === 'started' && (
+                    {known?.status === 'started' && (
                       <span className="bg-[#E50914] text-white text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
                         Live Now
                       </span>
                     )}
                   </div>
                   <p className="text-white font-semibold text-lg leading-tight">{mediaTitle}</p>
-                  <p className="text-white/40 text-xs mt-0.5">Hosted by {roomInfo?.hostName}</p>
+                  <p className="text-white/40 text-xs mt-0.5">Hosted by {hostName}</p>
                 </div>
               </div>
             ) : (
               <div className="p-5 border-b border-white/10">
                 <div className="flex items-center gap-2 mb-2">
-                  {roomInfo?.status === 'started' && (
+                  {known?.status === 'started' && (
                     <span className="bg-[#E50914] text-white text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
                       Live Now
                     </span>
                   )}
                 </div>
                 <p className="text-white font-semibold">{mediaTitle || "Watch Party"}</p>
-                <p className="text-white/40 text-xs">Hosted by {roomInfo?.hostName}</p>
+                <p className="text-white/40 text-xs">Hosted by {hostName}</p>
               </div>
             )}
 
@@ -353,7 +320,7 @@ export default function JoinRoomPage() {
                     Not you? Change name
                   </button>
                 </div>
-              ) : showNameInput ? (
+              ) : (
                 <div className="space-y-3">
                   <p className="text-white/70 text-sm font-medium">Enter your name to join</p>
                   <input
@@ -372,13 +339,13 @@ export default function JoinRoomPage() {
                   )}
                   <button
                     onClick={handleJoin}
-                    disabled={!name.trim() || !isConnected}
+                    disabled={!name.trim()}
                     className="w-full bg-[#E50914] hover:bg-[#f6121d] disabled:opacity-50 text-white font-medium py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
                   >
-                    <Users className="w-4 h-4" /> {roomInfo?.status === 'started' ? 'Ask to Join' : 'Join Watch Party'}
+                    <Users className="w-4 h-4" /> {known?.status === 'started' ? 'Ask to Join' : 'Join Watch Party'}
                   </button>
                 </div>
-              ) : null}
+              )}
             </div>
           </div>
         )}

@@ -21,6 +21,7 @@ import {
   Users,
 } from "lucide-react";
 import { usePlayer } from "./usePlayer";
+import { usePartyControls, type WatchPartyMode } from "./usePartyControls";
 import SkipOverlay from "./SkipOverlay";
 import CastButton from "./CastButton";
 import SubtitleMenu from "./SubtitleMenu";
@@ -28,21 +29,6 @@ import AudioMenu from "./AudioMenu";
 import StreamModeMenu from "./StreamModeMenu";
 import StatsForNerdsModal from "./StatsForNerdsModal";
 import { PLAYER_POPUP_GLASS_STYLE, PLAYER_PILL_GLASS_STYLE } from "./playerStyles";
-
-interface WatchPartyMode {
-  roomCode?: string | null;
-  isHost: boolean;
-  onPlay: (time: number) => void;
-  onPause: (time: number) => void;
-  onSeek: (time: number) => void;
-  registerVideoRef: (ref: HTMLVideoElement | null) => void;
-  registerSeek?: (seekFn: (time: number) => void) => void;
-  registerTranscodeStart?: (startTime: number) => void;
-  memberCount?: number;
-  unreadCount?: number;
-  isChatOpen?: boolean;
-  onToggleChat?: () => void;
-}
 
 interface MediaPlayerProps {
   mediaId: string;
@@ -104,9 +90,29 @@ export default function MediaPlayer({
     mediaId,
     false,
     exactDuration,
-    initialWatchProgress,
-    watchPartyMode?.roomCode,
+    watchPartyMode ? 0 : initialWatchProgress,
+    watchPartyMode !== undefined,
   );
+
+  const party = usePartyControls(watchPartyMode, videoRef, mediaId, state);
+  const isPlaying = watchPartyMode ? watchPartyMode.playing : state.isPlaying;
+  const currentTime = party.shownSeek ?? state.currentTime;
+  const wpTogglePlay = watchPartyMode ? party.toggle : togglePlay;
+  const wpSeek = watchPartyMode ? party.seek : seek;
+  const wpSkipBack = watchPartyMode ? party.skipBack : skipBack;
+  const wpSkipForward = watchPartyMode ? party.skipForward : skipForward;
+  const partyAdapter = watchPartyMode?.adapter;
+  const onLeaveParty = watchPartyMode?.onLeave;
+
+  const close = useCallback(() => {
+    if (onLeaveParty) onLeaveParty();
+    else router.back();
+  }, [onLeaveParty, router]);
+
+  const attachVideo = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    partyAdapter?.attach(el);
+  }, [videoRef, partyAdapter]);
 
   // Popovers state
   const [showStats, setShowStats] = useState(false);
@@ -225,72 +231,6 @@ export default function MediaPlayer({
     setShowSpeedMenu(false);
   };
 
-  // Watch party wrappers
-  const wpTogglePlay = useCallback(() => {
-    if (watchPartyMode && !watchPartyMode.isHost) return;
-    if (watchPartyMode?.isHost && videoRef.current) {
-      const v = videoRef.current;
-      const absoluteTime = needsTranscode
-        ? transcodeStartTime + v.currentTime
-        : v.currentTime;
-      if (!v.paused) {
-        watchPartyMode.onPause(absoluteTime);
-      } else {
-        watchPartyMode.onPlay(absoluteTime);
-      }
-    } else {
-      togglePlay();
-    }
-  }, [togglePlay, watchPartyMode, needsTranscode, transcodeStartTime, videoRef]);
-
-  const wpSeek = useCallback(
-    (time: number) => {
-      if (watchPartyMode && !watchPartyMode.isHost) return;
-      if (watchPartyMode?.isHost) {
-        watchPartyMode.onSeek(time);
-      } else {
-        seek(time);
-      }
-    },
-    [seek, watchPartyMode],
-  );
-
-  useEffect(() => {
-    if (watchPartyMode?.registerSeek) {
-      watchPartyMode.registerSeek(seek);
-    }
-  }, [watchPartyMode, seek]);
-
-  useEffect(() => {
-    if (watchPartyMode?.registerTranscodeStart) {
-      watchPartyMode.registerTranscodeStart(transcodeStartTime);
-    }
-  }, [watchPartyMode, transcodeStartTime]);
-
-  const wpSkipBack = useCallback(() => {
-    if (watchPartyMode && !watchPartyMode.isHost) return;
-    if (watchPartyMode?.isHost && videoRef.current) {
-      const absoluteTime = needsTranscode
-        ? transcodeStartTime + videoRef.current.currentTime
-        : videoRef.current.currentTime;
-      watchPartyMode.onSeek(absoluteTime - 10);
-    } else {
-      skipBack();
-    }
-  }, [skipBack, watchPartyMode, needsTranscode, transcodeStartTime, videoRef]);
-
-  const wpSkipForward = useCallback(() => {
-    if (watchPartyMode && !watchPartyMode.isHost) return;
-    if (watchPartyMode?.isHost && videoRef.current) {
-      const absoluteTime = needsTranscode
-        ? transcodeStartTime + videoRef.current.currentTime
-        : videoRef.current.currentTime;
-      watchPartyMode.onSeek(absoluteTime + 10);
-    } else {
-      skipForward();
-    }
-  }, [skipForward, watchPartyMode, needsTranscode, transcodeStartTime, videoRef]);
-
   // Controls auto-hide
   useEffect(() => {
     if (isAnyMenuOpen) {
@@ -380,7 +320,7 @@ export default function MediaPlayer({
           if (document.fullscreenElement) {
             document.exitFullscreen().catch(() => { });
           } else {
-            router.back();
+            close();
           }
           break;
       }
@@ -398,7 +338,7 @@ export default function MediaPlayer({
     state.volume,
     state.subtitleTracks,
     state.activeSubtitle,
-    router,
+    close,
   ]);
 
   // Subtitle track management
@@ -658,7 +598,7 @@ export default function MediaPlayer({
   );
 
   const progressPercent =
-    state.duration > 0 ? (state.currentTime / state.duration) * 100 : 0;
+    state.duration > 0 ? (currentTime / state.duration) * 100 : 0;
   const bufferedPercent =
     state.duration > 0 ? (state.bufferedEnd / state.duration) * 100 : 0;
   const hoverTime =
@@ -684,17 +624,11 @@ export default function MediaPlayer({
       {/* Video */}
       <video
         x-webkit-airplay="allow"
-        ref={(el) => {
-          // @ts-ignore
-          videoRef.current = el;
-          if (watchPartyMode?.registerVideoRef) {
-            watchPartyMode.registerVideoRef(el);
-          }
-        }}
+        ref={attachVideo}
         key={`${mediaId}-${state.activeAudioTrack}-${streamMode}-${needsTranscode}`}
         src={needsTranscode ? undefined : videoSrc}
         className="w-full h-full object-contain"
-        autoPlay
+        autoPlay={!watchPartyMode}
         playsInline
         crossOrigin="anonymous"
       />
@@ -822,7 +756,7 @@ export default function MediaPlayer({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              router.back();
+              close();
             }}
             style={PLAYER_PILL_GLASS_STYLE}
             className="w-9 h-9 sm:w-10 sm:h-10 !rounded-full flex items-center justify-center text-white hover:bg-white/15 hover:scale-105 active:scale-95 transition-all shadow-lg shrink-0"
@@ -978,41 +912,45 @@ export default function MediaPlayer({
                 className="!rounded-full p-1 sm:p-1.5 flex items-center gap-1 sm:gap-1.5 shadow-lg"
               >
                 {/* Playback Speed Button */}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowSpeedMenu(!showSpeedMenu);
-                    setShowAudioMenu(false);
-                    setShowSubMenu(false);
-                    setShowStreamMenu(false);
-                  }}
-                  className={`h-7 px-2 flex items-center gap-1 rounded-full text-xs font-semibold transition-all ${speed !== 1 || showSpeedMenu
-                    ? "bg-white/20 text-violet-300 shadow-sm"
-                    : "text-white/80 hover:text-white hover:bg-white/10"
-                    }`}
-                  title="Playback Speed"
-                >
-                  <Gauge className="w-4 h-4" />
-                  <span className="text-[11px] font-medium">{speed}x</span>
-                </button>
+                {!watchPartyMode && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowSpeedMenu(!showSpeedMenu);
+                      setShowAudioMenu(false);
+                      setShowSubMenu(false);
+                      setShowStreamMenu(false);
+                    }}
+                    className={`h-7 px-2 flex items-center gap-1 rounded-full text-xs font-semibold transition-all ${speed !== 1 || showSpeedMenu
+                      ? "bg-white/20 text-violet-300 shadow-sm"
+                      : "text-white/80 hover:text-white hover:bg-white/10"
+                      }`}
+                    title="Playback Speed"
+                  >
+                    <Gauge className="w-4 h-4" />
+                    <span className="text-[11px] font-medium">{speed}x</span>
+                  </button>
+                )}
 
                 {/* Audio Tracks Button */}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowAudioMenu(!showAudioMenu);
-                    setShowSubMenu(false);
-                    setShowSpeedMenu(false);
-                    setShowStreamMenu(false);
-                  }}
-                  className={`w-7 h-7 flex items-center justify-center rounded-full transition-all ${(state.activeAudioTrack !== null && state.activeAudioTrack > 0) || showAudioMenu
-                    ? "bg-white/20 text-violet-300 shadow-sm"
-                    : "text-white/80 hover:text-white hover:bg-white/10"
-                    }`}
-                  title="Audio Options"
-                >
-                  <AudioWaveform className="w-4 h-4" />
-                </button>
+                {!watchPartyMode && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowAudioMenu(!showAudioMenu);
+                      setShowSubMenu(false);
+                      setShowSpeedMenu(false);
+                      setShowStreamMenu(false);
+                    }}
+                    className={`w-7 h-7 flex items-center justify-center rounded-full transition-all ${(state.activeAudioTrack !== null && state.activeAudioTrack > 0) || showAudioMenu
+                      ? "bg-white/20 text-violet-300 shadow-sm"
+                      : "text-white/80 hover:text-white hover:bg-white/10"
+                      }`}
+                    title="Audio Options"
+                  >
+                    <AudioWaveform className="w-4 h-4" />
+                  </button>
+                )}
 
                 {/* Subtitles Button */}
                 <button
@@ -1033,25 +971,27 @@ export default function MediaPlayer({
                 </button>
 
                 {/* Stream Engine Button (Direct Play / Direct HLS) */}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowStreamMenu(!showStreamMenu);
-                    setShowAudioMenu(false);
-                    setShowSubMenu(false);
-                    setShowSpeedMenu(false);
-                  }}
-                  className={`w-7 h-7 flex items-center justify-center rounded-full transition-all ${
-                    showStreamMenu
-                      ? "bg-white/20 text-emerald-300 shadow-sm"
-                      : streamMode === "direct"
-                      ? "text-emerald-300 hover:text-emerald-200 hover:bg-white/10"
-                      : "text-violet-300 hover:text-violet-200 hover:bg-white/10"
-                  }`}
-                  title={streamMode === "direct" ? "Stream Engine: Direct Play" : "Stream Engine: Direct Stream (HLS)"}
-                >
-                  <Zap className="w-4 h-4 fill-current" />
-                </button>
+                {!watchPartyMode && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowStreamMenu(!showStreamMenu);
+                      setShowAudioMenu(false);
+                      setShowSubMenu(false);
+                      setShowSpeedMenu(false);
+                    }}
+                    className={`w-7 h-7 flex items-center justify-center rounded-full transition-all ${
+                      showStreamMenu
+                        ? "bg-white/20 text-emerald-300 shadow-sm"
+                        : streamMode === "direct"
+                        ? "text-emerald-300 hover:text-emerald-200 hover:bg-white/10"
+                        : "text-violet-300 hover:text-violet-200 hover:bg-white/10"
+                    }`}
+                    title={streamMode === "direct" ? "Stream Engine: Direct Play" : "Stream Engine: Direct Stream (HLS)"}
+                  >
+                    <Zap className="w-4 h-4 fill-current" />
+                  </button>
+                )}
               </div>
 
               {/* Popovers rendered outside the control pill, eliminating nested backdrop-filter clipping */}
@@ -1159,7 +1099,7 @@ export default function MediaPlayer({
           {/* Full-Width Apple Scrubber */}
           <div className="w-full flex items-center gap-2.5 sm:gap-3 select-none">
             <span className="text-white/80 text-[11px] sm:text-xs font-mono font-medium tracking-tight tabular-nums w-11 sm:w-12 text-left shrink-0">
-              {formatTime(state.currentTime)}
+              {formatTime(currentTime)}
             </span>
 
             <div
@@ -1199,7 +1139,7 @@ export default function MediaPlayer({
             </div>
 
             <span className="text-white/80 text-[11px] sm:text-xs font-mono font-medium tracking-tight tabular-nums w-13 sm:w-14 text-right shrink-0">
-              {formatRemainingTime(state.currentTime, state.duration)}
+              {formatRemainingTime(currentTime, state.duration)}
             </span>
           </div>
 
@@ -1259,9 +1199,9 @@ export default function MediaPlayer({
                 <button
                   onClick={wpTogglePlay}
                   className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full text-white bg-white/15 hover:bg-white/25 active:scale-95 border border-white/20 transition-all shadow-sm"
-                  title={state.isPlaying ? "Pause (Space)" : "Play (Space)"}
+                  title={isPlaying ? "Pause (Space)" : "Play (Space)"}
                 >
-                  {state.isPlaying ? (
+                  {isPlaying ? (
                     <Pause className="w-4 h-4 sm:w-4.5 sm:h-4.5 fill-current" />
                   ) : (
                     <Play className="w-4 h-4 sm:w-4.5 sm:h-4.5 fill-current ml-0.5" />

@@ -45,7 +45,8 @@ export function usePlayer(
   baseNeedsTranscode: boolean, 
   exactDuration: number, 
   initialWatchProgress: number = 0,
-  roomCode?: string | null
+  /** Played by the party's controller: the file itself, nothing on its own. */
+  isParty: boolean = false
 ) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -102,7 +103,7 @@ export function usePlayer(
 
   // Progress saver interval
   useEffect(() => {
-    if (!state.isPlaying || state.currentTime < 5) {
+    if (isParty || !state.isPlaying || state.currentTime < 5) {
       if (progressInterval.current) clearInterval(progressInterval.current);
       return;
     }
@@ -122,10 +123,10 @@ export function usePlayer(
     return () => {
       if (progressInterval.current) clearInterval(progressInterval.current);
     };
-  }, [state.isPlaying, state.currentTime, state.duration, mediaId, exactDuration]);
+  }, [isParty, state.isPlaying, state.currentTime, state.duration, mediaId, exactDuration]);
 
   // If in HLS mode or user selects an alternate audio track on an MP4, transcode on server
-  const needsTranscode = streamMode === "hls" || state.activeAudioTrack > 0;
+  const needsTranscode = !isParty && (streamMode === "hls" || state.activeAudioTrack > 0);
 
   // Stable client identifier for server-side process tracking
   // Each usePlayer instance (host / guest) gets a unique ID so the server
@@ -289,7 +290,7 @@ export function usePlayer(
       setState((s) => ({ ...s, volume: v.volume, isMuted: v.muted }));
     };
     const onError = () => {
-      if (streamMode === "direct") {
+      if (streamMode === "direct" && !isParty) {
         console.warn("[Player] Direct playback error on video element:", v.error);
         showStreamToastMessage("Direct playback unsupported. Switched to HLS transcode.");
         const currentPos = isFinite(v.currentTime) && v.currentTime > 0
@@ -337,7 +338,7 @@ export function usePlayer(
       v.removeEventListener("volumechange", onVolumeChange);
       v.removeEventListener("error", onError);
     };
-  }, [exactDuration, needsTranscode, streamMode, transcodeStartTime, showStreamToastMessage, state.currentTime]);
+  }, [exactDuration, isParty, needsTranscode, streamMode, transcodeStartTime, showStreamToastMessage, state.currentTime]);
 
   // ---- Controls auto-hide ----
   const resetControlsTimer = useCallback(() => {

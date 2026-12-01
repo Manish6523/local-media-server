@@ -14,13 +14,13 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * in the page, as a guest whose clock is wrong would see it. `autoplay` (default true) lets video start
  * without a click. `freeze()` / `resume()` stop and restart the page the way a sleeping tab is stopped.
  */
-export async function launch(origin, { init = '', clockSkewMs = 0, autoplay = true, width = 1280, height = 720 } = {}) {
+export async function launch(origin, { init = '', clockSkewMs = 0, autoplay = true, width = 1280, height = 720, args = [] } = {}) {
   const profile = trackDir(fs.mkdtempSync(path.join(os.tmpdir(), 'vidlock-rig-chrome-')));
   const chrome = track(spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--mute-audio',
     `--autoplay-policy=${autoplay ? 'no-user-gesture-required' : 'document-user-activation-required'}`,
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
-    'about:blank'], { stdio: 'ignore', detached: true }));
+    ...args, 'about:blank'], { stdio: 'ignore', detached: true }));
   const cleanup = async () => {
     await stop(chrome);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -93,6 +93,11 @@ export async function launch(origin, { init = '', clockSkewMs = 0, autoplay = tr
     },
     /** Dispatches a key to `document`, the way the app's shortcut handlers listen for it. */
     key: (key) => page.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true })), true`),
+    /** A real click in the middle of the element, which the browser counts as the user's. */
+    async click(expression) {
+      const at = await page.eval(`(() => { const r = (${expression}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+    },
     freeze: () => cdp('Page.setWebLifecycleState', { state: 'frozen' }),
     resume: () => cdp('Page.setWebLifecycleState', { state: 'active' }),
     async screenshot(file) {
