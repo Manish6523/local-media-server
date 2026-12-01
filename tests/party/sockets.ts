@@ -17,7 +17,7 @@ export interface SeatAck extends Ack { code: string; token: string; memberId: st
 /** What most events carry something of. */
 export interface Told { requestId: string; name: string; code: string; reason: string; text: string }
 
-export async function startServer(o: { durationOf?(id: number, room: string): number; mediaExists?(id: number): boolean } = {}) {
+export async function startServer(o: { durationOf?(id: number, room: string): number; mediaExists?(id: number): boolean; port?: number } = {}) {
   let ahead = 0;
   const http = createServer();
   const io = new Server(http, { pingInterval: PING_INTERVAL, pingTimeout: PING_TIMEOUT, maxHttpBufferSize: MESSAGE_MAX, transports: ['websocket', 'polling'] });
@@ -26,7 +26,7 @@ export async function startServer(o: { durationOf?(id: number, room: string): nu
     mediaExists: o.mediaExists ?? ((id) => id < 100),
     now: () => Date.now() + ahead,
   });
-  await new Promise<void>((r) => { http.listen(0, '127.0.0.1', r); });
+  await new Promise<void>((r) => { http.listen(o.port ?? 0, '127.0.0.1', r); });
   const { port } = http.address() as AddressInfo;
   const clients: Client[] = [];
   const own = `http://127.0.0.1:${port}`;
