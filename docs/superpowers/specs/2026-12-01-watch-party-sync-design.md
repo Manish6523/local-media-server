@@ -337,7 +337,10 @@ Made after independent reviews of the build plan. Where they differ, these repla
 2. **Weak members (6.4).** A member who caused one wait is marked catching up on their next stall within
    60 s, even if the first wait succeeded. The room waits for **stalls** at most 10 s in any 60 s; start
    and seek waits are separate.
-3. **Correction (6.3).** PC: speed up to ±5% only below 0.25 s; above that, jump. At 5% a 1 s error takes
+3. **Correction (6.3).** PC: speed up to ±5% for drift of at most 0.5 s; above that, jump. While a jump has to
+   wait (spacing or backoff), steer by speed up to 1 s. (Was 0.25 s: on a busy machine a seek misses by about
+   0.3 s, so jumps repeated and then backed off, leaving the player that far off. Placing for a new command
+   still seeks when off by more than 0.25 s.) At 5% a 1 s error takes
    about 20 s to fix. Ready means within 0.15 s of the target. For drift during playback only: no jump into
    unbuffered video while stalled, and repeated jumps back off 2, 4, 8, 16 s. New commands are exempt, and
    seek only when really off.
