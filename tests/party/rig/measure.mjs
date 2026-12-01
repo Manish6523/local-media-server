@@ -2,15 +2,16 @@
 import { FPS, CELL, BITS } from './clip.mjs';
 
 /** Runs in the page: wait for a presented frame, draw it, read the 16 cells. */
-const READ = `(async () => {
+export const READ = `(async () => {
   const v = document.querySelector('video');
   if (!v || v.videoWidth === 0) throw new Error('no decoded video');
   const t0 = performance.now();
   let fresh = false;
+  let shown = null;                                            // when the frame really reaches the screen
   const frameTime = await new Promise((resolve) => {
     let done = false;
     const finish = (t, isNew) => { if (!done) { done = true; fresh = isNew; resolve(t); } };
-    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback((now) => finish(now, true));
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback((now, m) => { shown ??= m.expectedDisplayTime; finish(now, true); });
     setTimeout(() => finish(performance.now(), false), 250);   // a paused or stalled video presents no new frame
   });
   const c = document.createElement('canvas');
@@ -23,7 +24,7 @@ const READ = `(async () => {
     const p = ctx.getImageData(${CELL} * i + ${CELL / 2}, y, 1, 1).data;
     if ((p[0] + p[1] + p[2]) / 3 > 128) n += 2 ** i;
   }
-  return { n, t0, frameTime, t1: performance.now(), fresh, rate: v.playbackRate, playing: !v.paused && !v.ended, currentTime: v.currentTime };
+  return { n, t0, frameTime, shown: fresh ? shown : frameTime, t1: performance.now(), fresh, rate: v.playbackRate, playing: !v.paused && !v.ended, currentTime: v.currentTime };
 })()`;
 
 /**

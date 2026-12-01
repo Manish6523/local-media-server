@@ -18,10 +18,10 @@ export const BITS = 16;
  * Returns a promise of the path (with `.child`, the ffmpeg process, while it is being made). A clip that was
  * not finished is never left in the cache: it is written to a temporary name and renamed.
  */
-export function makeClip({ seconds, kbps = 4000, audio = 'aac' }) {
+export function makeClip({ seconds, kbps = 4000, audio = 'aac', container = 'mp4' }) {
   const dir = path.join(RIG_DIR, 'clips');
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `clip-${seconds}s-${kbps}k-${audio}.mp4`);
+  const file = path.join(dir, `clip-${seconds}s-${kbps}k-${audio}.${container}`);
   if (fs.existsSync(file)) return Object.assign(Promise.resolve(file), { child: null });
 
   const boxes = Array.from({ length: BITS }, (_, i) =>
@@ -35,8 +35,8 @@ export function makeClip({ seconds, kbps = 4000, audio = 'aac' }) {
     '-maxrate', rate, '-bufsize', rate, '-x264-params', 'nal-hrd=cbr:force-cfr=1',
     '-g', String(FPS * 2), '-keyint_min', String(FPS * 2), '-sc_threshold', '0');
   if (audio === 'none') args.push('-an'); else args.push('-c:a', audio, '-b:a', '96k', '-shortest');
-  args.push('-movflags', '+faststart');
-  const tmp = trackDir(`${file}.${process.pid}.tmp.mp4`);
+  if (container === 'mp4') args.push('-movflags', '+faststart');
+  const tmp = trackDir(`${file}.${process.pid}.tmp.${container}`);
   const child = track(spawn('ffmpeg', [...args, tmp], { stdio: ['ignore', 'ignore', 'inherit'], detached: true }));
   const done = new Promise((resolve, reject) => {
     child.once('error', reject);
