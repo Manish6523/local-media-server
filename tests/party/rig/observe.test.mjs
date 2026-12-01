@@ -117,6 +117,16 @@ test('a started party has to let the observer in', { timeout: 60_000 }, async ()
   await watch.close();
 });
 
+test('an observer that is made host fails, until and at its close', { timeout: 60_000 }, async () => {
+  const h = await host();
+  const watch = await observe((await getRig()).origin, h.seat.code);
+  watch.timeline();
+  await h.ask('party:leave');
+  await until(() => { try { watch.timeline(); return false; } catch (e) { return /made host/.test(e.message); } });
+  assert.throws(() => watch.serverNow(), /made host/);
+  await assert.rejects(watch.close(), /made host/);
+});
+
 test('a title the library does not have', async () => {
   const c = await client({ protocol: 2 });
   assert.equal((await c.ask('party:create', { mediaId: 987654, name: 'x', startPosition: 0 })).error, 'noMedia');
@@ -139,6 +149,11 @@ test('the old party works as before, beside the new one, and its quiet clients s
   a.socket.emit('ping');
   await until(() => a.last.pong);
   assert.equal((await a.ask('party:list')).error, 'update');
+  const offer = { type: 'offer', sdp: 'x'.repeat(100_000) }; // far more than a voice offer
+  a.socket.emit('webrtc-offer', { roomCode: made.roomCode, targetSocketId: b.socket.id, offer });
+  assert.deepEqual((await until(() => b.last['webrtc-offer'])).offer, offer);
   await sleep(12_000);
   assert.ok(a.socket.connected && b.socket.connected);
+  b.socket.emit('chat-message', { text: 'x'.repeat(300_000) });
+  await until(() => !b.socket.connected);
 });

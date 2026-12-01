@@ -14,29 +14,65 @@ const RETRY_AFTER = 5000;
 /** Rooms ask several times a second. After a pause this long somebody new asks, so the file is looked at again. */
 const IDLE = 10_000;
 const FILES_KEPT = 500;
+/** Measured at once. Films can be on a slow disk that is also playing them. */
+const RUNNING_MAX = 2;
+/** A room that has not asked for this long is gone. */
+const WANTED_FOR = 2000;
 
 export class Durations {
   private readonly titles = new Map<number, Title>();
   /** By path, size and mtime, so that a replaced file is measured again. */
   private readonly files = new Map<string, Promise<number>>();
 
+  private queue: { mediaId: number; title: Title }[] = [];
+  private running = 0;
+  /** What each room asked for last. */
+  private readonly wants = new Map<string, { mediaId: number; at: number }>();
+
   constructor(private readonly deps: DurationDeps) {}
 
-  /** Seconds, or 0 until known. Asking starts the measurement; it never throws. */
-  get(mediaId: number): number {
+  /**
+   * Seconds, or 0 until known. Asking starts the measurement; it never throws. They take turns, and a room's
+   * turn goes to what it asked for last.
+   */
+  get(mediaId: number, room = `title ${mediaId}`): number {
     const now = this.deps.now();
+    this.wants.set(room, { mediaId, at: now });
     let t = this.titles.get(mediaId);
     if (!t || now - t.usedAt > IDLE) {
       for (const [id, old] of this.titles) if (now - old.usedAt > IDLE) this.titles.delete(id);
       t = { seconds: 0, usedAt: now, retries: 1, retryAt: null };
       this.titles.set(mediaId, t);
-      void this.measure(mediaId, t);
+      this.enqueue(mediaId, t);
     } else if (t.retryAt !== null && now >= t.retryAt) {
       t.retryAt = null;
-      void this.measure(mediaId, t);
+      this.enqueue(mediaId, t);
     }
     t.usedAt = now;
     return t.seconds;
+  }
+
+  private enqueue(mediaId: number, title: Title): void {
+    this.queue.push({ mediaId, title });
+    this.next();
+  }
+
+  private next(): void {
+    const now = this.deps.now();
+    for (const [room, w] of this.wants) if (now - w.at > WANTED_FOR) this.wants.delete(room);
+    const wanted = new Set([...this.wants.values()].map((w) => w.mediaId));
+    while (this.running < RUNNING_MAX && this.queue.length) {
+      const { mediaId, title } = this.queue.shift()!;
+      if (!wanted.has(mediaId)) {
+        if (this.titles.get(mediaId) === title) this.titles.delete(mediaId); // asked for again, it queues again
+        continue;
+      }
+      this.running++;
+      void this.measure(mediaId, title).then(() => {
+        this.running--;
+        this.next();
+      });
+    }
   }
 
   private async measure(mediaId: number, t: Title): Promise<void> {

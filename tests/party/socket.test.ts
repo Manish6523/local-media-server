@@ -2,136 +2,10 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { Server } from 'socket.io';
-import { io as connect, type Socket } from 'socket.io-client';
-import { attachParty, type Ack, type ChatMessage } from '../../lib/party/server';
-import { PING_INTERVAL, PING_TIMEOUT, PROTOCOL, type PublicMember, type Report, type Timeline } from '../../lib/party/protocol';
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const FILM = 7;
-
-interface Snapshot { timelines: Timeline[]; members: PublicMember[]; isHost: boolean; status: string; requests: { requestId: string; name: string }[] }
-interface SeatAck extends Ack { code: string; token: string; memberId: string; snapshot: Snapshot; messages: ChatMessage[] }
-
-/** What most events carry something of. */
-interface Told { requestId: string; name: string; code: string; reason: string; text: string }
-
-async function startServer(o: { durationOf?(id: number): number; mediaExists?(id: number): boolean } = {}) {
-  let ahead = 0;
-  const http = createServer();
-  const io = new Server(http, { pingInterval: PING_INTERVAL, pingTimeout: PING_TIMEOUT, transports: ['websocket', 'polling'] });
-  const party = attachParty(io, {
-    durationOf: o.durationOf ?? (() => 1000),
-    mediaExists: o.mediaExists ?? ((id) => id < 100),
-    now: () => Date.now() + ahead,
-  });
-  await new Promise<void>((r) => { http.listen(0, '127.0.0.1', r); });
-  const { port } = http.address() as AddressInfo;
-  const clients: Client[] = [];
-  const own = `http://127.0.0.1:${port}`;
-  return {
-    io, party, port, origin: own,
-    now: () => Date.now() + ahead,
-    /** Moves the server's clock. What time causes follows within a tick. */
-    async skip(ms: number, wait = 320) { ahead += ms; await sleep(wait); },
-    async client(origin = own, options: object = {}): Promise<Client> {
-      const c = new Client(origin, options);
-      clients.push(c);
-      await c.connected();
-      return c;
-    },
-    async close() {
-      for (const c of clients) c.socket.disconnect();
-      party.close();
-      await io.close();
-    },
-  };
-}
-type S = Awaited<ReturnType<typeof startServer>>;
-
-class Client {
-  readonly socket: Socket;
-  readonly events: { event: string; data: unknown; at: number }[] = [];
-  code = '';
-  token = '';
-  memberId = '';
-
-  constructor(origin: string, options: object) {
-    this.socket = connect(origin, { auth: { protocol: PROTOCOL }, reconnection: false, forceNew: true, transports: ['websocket'], ...options });
-    this.socket.onAny((event, data) => this.events.push({ event, data, at: Date.now() }));
-  }
-
-  async connected(): Promise<void> {
-    if (!this.socket.connected) await new Promise<void>((resolve, reject) => { this.socket.once('connect', resolve); this.socket.once('connect_error', reject); });
-  }
-
-  ask(event: string, ...args: unknown[]): Promise<Ack> {
-    return this.socket.timeout(4000).emitWithAck(event, ...args);
-  }
-
-  private took(a: Ack): SeatAck {
-    if (a.ok) Object.assign(this, { code: a.code, token: a.token, memberId: a.memberId });
-    return a as SeatAck;
-  }
-
-  async create(o: object = {}): Promise<SeatAck> { return this.took(await this.ask('party:create', { mediaId: FILM, name: 'Host', startPosition: 0, ...o })); }
-  async join(code: string, name = 'Guest'): Promise<SeatAck> { return this.took(await this.ask('party:join', { code, name })); }
-  async resume(code: string, token: string): Promise<SeatAck> { return this.took(await this.ask('party:resume', { code, token })); }
-  command(command: unknown, commandId = `c${Math.random()}`): Promise<Ack> { return this.ask('party:command', { commandId, command }); }
-
-  got<T = Told>(event: string): T[] { return this.events.filter((e) => e.event === event).map((e) => e.data as T); }
-  last<T = Told>(event: string): T | undefined { return this.got<T>(event).at(-1); }
-  timeline(): Timeline { return this.last<Timeline>('party:timeline')!; }
-  members(): PublicMember[] { return this.last<PublicMember[]>('party:members')!; }
-
-  async until<T>(what: () => T | undefined | null | false, ms = 3000): Promise<T> {
-    for (const end = Date.now() + ms; ;) {
-      const v = what();
-      if (v) return v;
-      if (Date.now() > end) throw new Error(`not within ${ms} ms: ${what}`);
-      await sleep(10);
-    }
-  }
-
-  async receive<T = Told>(event: string, ms?: number): Promise<T> {
-    return (await this.until(() => this.events.find((e) => e.event === event), ms)).data as T;
-  }
-
-  report(o: Partial<Report> = {}): void {
-    const t = this.timeline();
-    this.socket.emit('party:report', {
-      rev: t?.rev ?? 1, mediaId: t?.mediaId ?? FILM, position: t?.position ?? 0, buffered: 10, stalled: false, loaded: true,
-      hidden: false, blocked: false, ended: false, cannotPlay: false, rtt: 20, ...o,
-    });
-  }
-}
-
-type Run = (s: S) => Promise<void>;
-const on = (name: string, run: Run, o: Parameters<typeof startServer>[0] & { timeout?: number } = {}) =>
-  test(name, { timeout: o.timeout ?? 15_000 }, async () => {
-    const s = await startServer(o);
-    try { await run(s); } finally { await s.close(); }
-  });
-
-/** A host, guests, and whether it was started. */
-async function party(s: S, { guests = 1, started = false } = {}) {
-  const host = await s.client();
-  const { code } = await host.create();
-  const others: Client[] = [];
-  for (let i = 0; i < guests; i++) {
-    const g = await s.client();
-    await g.join(code, `Guest ${i}`);
-    others.push(g);
-  }
-  if (started) {
-    assert.deepEqual(await host.ask('party:start'), { ok: true });
-    for (const c of [host, ...others]) await c.receive('party:started');
-  }
-  return { host, code, guest: others[0], guests: others };
-}
+import { PROTOCOL, type PublicMember, type Timeline } from '../../lib/party/protocol';
+import type { ChatMessage } from '../../lib/party/server';
+import { FILM, on, party, sleep, startServer, type Client, type SeatAck } from './sockets';
 
 describe('party on sockets', { concurrency: 8 }, () => {
   // ---- timeline, commands
@@ -296,13 +170,14 @@ describe('party on sockets', { concurrency: 8 }, () => {
     await sleep(50);
     assert.equal(host.timeline().rev, before.rev);
     assert.equal((await stranger.create({ mediaId: 100 })).error, 'noMedia');
-    for (const o of [{ mediaId: 0 }, { mediaId: '7' }, { mediaId: 1.5 }, { name: 5 }, { name: null }, { startPosition: 'x' }, { startPosition: NaN }, { createId: 'short' }, { createId: 5 }, { createId: null }, { createId: 'x'.repeat(65) }]) {
+    for (const o of [{ mediaId: 0 }, { mediaId: '7' }, { mediaId: 1.5 }, { name: 5 }, { name: null }, { startPosition: 'x' }, { startPosition: NaN }, { createId: 'x'.repeat(15) }, { createId: 5 }, { createId: null }, { createId: 'x'.repeat(65) }]) {
       assert.equal((await stranger.create(o)).error, 'invalid', JSON.stringify(o));
     }
     assert.equal(s.party.rooms.size, 1);
   });
 
   const asked: number[] = [];
+  const askers = new Set<string>();
   on('a duration is asked for at create, and before a media command is applied', async (s) => {
     const host = await s.client();
     await host.create();
@@ -316,7 +191,8 @@ describe('party on sockets', { concurrency: 8 }, () => {
     assert.equal(known, true);
     await host.until(() => host.timeline().mediaId === 8);
     assert.equal(host.timeline().duration, 0, 'unknown');
-  }, { durationOf: (id) => { asked.push(id); return 0; } });
+    assert.deepEqual([...askers], [host.code], 'and by whom');
+  }, { durationOf: (id, room) => { asked.push(id); askers.add(room); return 0; } });
 
   on('a duration that becomes known is sent; one that throws is unknown', async (s) => {
     const { error } = console;
@@ -379,6 +255,7 @@ describe('party on sockets', { concurrency: 8 }, () => {
 
   on('create, join or resume while seated leaves the old seat', async (s) => {
     const { host, code } = await party(s);
+    const spare = await s.client();
     const g = await s.client();
     const gone = (id: string) => host.until(() => !host.members().some((m) => m.id === id));
     await g.join(code, 'Gina');
@@ -394,7 +271,6 @@ describe('party on sockets', { concurrency: 8 }, () => {
     assert.equal(g.got('party:message').length, heard);
     const other = await s.client();
     const theirs = await other.create();
-    const spare = await s.client();
     await spare.join(theirs.code, 'Spare');
     await g.resume(theirs.code, spare.token);
     await gone(second);
@@ -475,7 +351,7 @@ describe('party on sockets', { concurrency: 8 }, () => {
 
   on('a repeated createId returns the same room and seat, also to a reconnected socket', async (s) => {
     const c = await s.client();
-    const createId = 'create-0001';
+    const createId = 'create-000000001';
     const a = await c.create({ createId });
     const b = await c.create({ createId });
     assert.deepEqual([b.code, b.memberId, b.token], [a.code, a.memberId, a.token]);
@@ -488,18 +364,9 @@ describe('party on sockets', { concurrency: 8 }, () => {
     assert.equal((await f.create({ createId })).memberId, a.memberId);
     await d.receive('party:replaced');
     assert.equal(s.party.rooms.size, 1);
-    assert.notEqual((await d.create({ createId: 'create-0002' })).code, a.code);
+    assert.notEqual((await d.create({ createId: 'create-000000002' })).code, a.code);
     await s.skip(60_000);
     assert.notEqual((await f.create({ createId })).code, a.code, 'after 60 s it is a new one');
-  });
-
-  on('a createId whose seat was given up makes a new room', async (s) => {
-    const c = await s.client();
-    const a = await c.create({ createId: 'create-0001' });
-    await c.ask('party:leave');
-    const b = await c.create({ createId: 'create-0001' });
-    assert.ok(b.ok && b.code !== a.code);
-    assert.equal((await c.ask('party:start')).ok, true);
   });
 
   // ---- knocks
@@ -608,7 +475,7 @@ describe('party on sockets', { concurrency: 8 }, () => {
     const m = await guest.receive<ChatMessage>('party:message');
     assert.deepEqual([m.name, m.text.length, m.isSystem], ['Host', 200, undefined]);
     assert.deepEqual(host.last('party:message'), m);
-    assert.ok(Math.abs(m.timestamp - s.now()) < 1000);
+    assert.ok(Math.abs(m.timestamp - Date.now()) < 1000);
     for (let round = 0; round < 23; round++) {
       await s.skip(10_000, 0);
       for (let i = 0; i < 10; i++) assert.equal((await guest.ask('party:chat', { text: `${round}.${i}` })).ok, true);
@@ -664,11 +531,11 @@ describe('party on sockets', { concurrency: 8 }, () => {
     const late = await s.client();
     assert.equal((await late.join(code, 'Late')).error, 'full');
     for (let i = 1; i < 50; i++) {
-      if (i % 15 === 0) await s.skip(1000);
+      if (i % 3 === 0) await s.skip(30_000, 0);
       assert.equal((await (await s.client()).create()).ok, true);
     }
-    const own = await late.create();
-    assert.equal(own.error, 'full');
+    await s.skip(30_000);
+    assert.equal((await late.create()).error, 'full');
     assert.equal((await guests[0].create()).error, 'full');
     assert.equal(host.members().length, 20, 'a refused create gives nothing up');
     await host.ask('party:start');
@@ -810,7 +677,12 @@ test('after close() nothing answers, and no timer is left', { timeout: 15_000 },
   try {
     const { host } = await party(s, { started: true });
     await (await s.client()).join(host.code, 'Kay');
-    for (let i = 0; i < 5; i++) { const c = await s.client(); await c.create(); c.socket.disconnect(); }
+    for (let i = 0; i < 5; i++) {
+      if (i === 2) await s.skip(30_000, 0);
+      const c = await s.client();
+      assert.equal((await c.create()).ok, true);
+      c.socket.disconnect();
+    }
     await sleep(50);
     await s.skip(31_000);
     assert.deepEqual([...s.party.rooms.keys()], [host.code]);

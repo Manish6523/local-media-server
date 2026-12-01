@@ -7,7 +7,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { attachParty, probedDurations } from "./lib/party/server";
-import { PING_INTERVAL, PING_TIMEOUT } from "./lib/party/protocol";
+import { MESSAGE_MAX, PING_INTERVAL, PING_TIMEOUT } from "./lib/party/protocol";
 
 if (!process.env.NODE_ENV) {
   (process.env as any).NODE_ENV = process.env.npm_lifecycle_event === 'dev' ? 'development' : 'production';
@@ -277,6 +277,7 @@ app.prepare().then(async () => {
     transports: ["websocket", "polling"],
     pingInterval: PING_INTERVAL,
     pingTimeout: PING_TIMEOUT,
+    maxHttpBufferSize: MESSAGE_MAX,
   });
 
   // Not before Next has loaded .env: these read it when loaded, and so must use the same folder as the pages.

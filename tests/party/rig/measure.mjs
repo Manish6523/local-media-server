@@ -75,7 +75,7 @@ export function errorAgainst(timeline, sample, serverNow) {
 /**
  * observe(origin, code) -> { timeline(serverMs?), serverNow(localMs?), close() }
  * Joins as an ordinary member that plays nothing: it reports itself hidden, so nobody waits for it. A started
- * party has to let it in (within 30 s). `timeline()` is the step in force at that server time, now if omitted,
+ * party has to let it in (within 30 s). Made host it fails, from then on and at close(): nobody would lead. `timeline()` is the step in force at that server time, now if omitted,
  * so one that is announced but not due yet is not used early. It throws once the connection is lost.
  */
 export async function observe(origin, code, { name = 'Observer' } = {}) {
@@ -84,6 +84,8 @@ export async function observe(origin, code, { name = 'Observer' } = {}) {
   let steps = [];
   let pings = [];
   let rtt = 0;
+  let memberId = null;
+  let failure = null;
 
   const ask = (event, data) => socket.timeout(5000).emitWithAck(event, data);
   const accept = (t) => {
@@ -114,7 +116,11 @@ export async function observe(origin, code, { name = 'Observer' } = {}) {
       hidden: true, blocked: false, ended: false, cannotPlay: false, rtt,
     });
   };
-  const close = async () => {
+  const check = () => { if (failure) throw failure; };
+  const noteMembers = (list) => {
+    if (memberId !== null && list.some((m) => m.id === memberId && m.isHost)) failure ??= new Error('the observer was made host');
+  };
+  const leave = async () => {
     timers.forEach(clearInterval);
     if (socket.connected) await ask('party:leave').catch(() => {});
     socket.disconnect();
@@ -125,6 +131,7 @@ export async function observe(origin, code, { name = 'Observer' } = {}) {
     for (let i = 0; i < 8; i++) await ping();
     if (!pings.length) throw new Error('the server does not answer party:ping');
     socket.on('party:timeline', accept);
+    socket.on('party:members', noteMembers);
     const letIn = new Promise((resolve, reject) => {
       socket.once('party:approved', resolve);
       socket.once('party:declined', ({ reason }) => reject(new Error(`not let in: ${reason}`)));
@@ -134,19 +141,29 @@ export async function observe(origin, code, { name = 'Observer' } = {}) {
     let seat = await ask('party:join', { code, name });
     if (seat.error === 'pending') seat = await letIn;
     if (!seat.ok) throw new Error(`cannot observe ${code}: ${seat.error}`);
+    memberId = seat.memberId;
+    noteMembers(seat.snapshot.members);
+    check();
     seat.snapshot.timelines.forEach(accept);
     report();
   } catch (error) {
-    await close();
+    await leave();
     throw error;
   }
   timers.push(setInterval(report, 1000), setInterval(() => ping().catch(() => {}), 10_000));
   return {
     timeline(serverMs = serverNow()) {
+      check();
       if (!socket.connected) throw new Error('the observer is not connected any more');
       return steps.findLast((s) => s.at <= serverMs) ?? steps[0];
     },
-    serverNow,
-    close,
+    serverNow(localMs) {
+      check();
+      return serverNow(localMs);
+    },
+    async close() {
+      await leave();
+      check();
+    },
   };
 }

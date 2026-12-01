@@ -30,6 +30,8 @@ export const EMPTY_PAUSE_AFTER = 30_000;
 export const SCRUB_INTERVAL = 250;
 export const PING_INTERVAL = 5000;
 export const PING_TIMEOUT = 5000;
+/** Bytes of one message. Everything said here, and the old voice offers, are a few kB. */
+export const MESSAGE_MAX = 256 * 1024;
 
 /** `duration <= 0` means unknown. `intent` is what the room does when not waiting. `serverTime` is the send time. */
 export interface Timeline {
