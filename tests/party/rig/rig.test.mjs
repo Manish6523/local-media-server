@@ -11,12 +11,13 @@ import { makeClip } from './clip.mjs';
 import { startProxy } from './proxy.mjs';
 import { startRigServer, ROOT } from './server.mjs';
 import { launch, sleep } from './browser.mjs';
+import { io } from 'socket.io-client';
 import { screenPosition, gap } from './measure.mjs';
 
-const clip = makeClip({ seconds: 30 });
-const long = makeClip({ seconds: 180 });
+const clip = await makeClip({ seconds: 30 });
+const long = await makeClip({ seconds: 180 });
 // No audio track: playback then starts from the video clock alone, which keeps two pages' start times within a frame.
-const silent = makeClip({ seconds: 30, audio: 'none' });
+const silent = await makeClip({ seconds: 30, audio: 'none' });
 const idOf = async (file) => (await getRig()).ids[path.basename(file)];
 let rigStarting;
 const getRig = () => (rigStarting ??= startRigServer({ clips: [clip, long, silent] }));
@@ -176,9 +177,11 @@ test('SIGTERM to a child that launched a browser and a server leaves neither', {
   const script = `
     import { launch } from ${JSON.stringify(dir + 'browser.mjs')};
     import { startRigServer } from ${JSON.stringify(dir + 'server.mjs')};
+    import { makeClip } from ${JSON.stringify(dir + 'clip.mjs')};
+    const encoding = makeClip({ seconds: 200, kbps: 3333 });   // a clip nobody has made yet
     const server = await startRigServer({ clips: [] });
     const page = await launch(server.origin);
-    console.log('READY ' + JSON.stringify({ chrome: page.pid, server: server.pid() }));
+    console.log('READY ' + JSON.stringify({ chrome: page.pid, server: server.pid(), ffmpeg: encoding.child.pid }));
     setInterval(() => {}, 1000);
   `;
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -188,11 +191,104 @@ test('SIGTERM to a child that launched a browser and a server leaves neither', {
     child.once('exit', (code) => reject(new Error(`child exited ${code} before ready`)));
   });
   const alive = (pgid) => { try { process.kill(-pgid, 0); return true; } catch { return false; } };
-  assert.ok(alive(pids.chrome) && alive(pids.server), 'both were running');
+  assert.ok(alive(pids.chrome) && alive(pids.server) && alive(pids.ffmpeg), 'all three were running');
   const exited = new Promise((r) => child.once('exit', r));
   child.kill('SIGTERM');
   await exited;
   await sleep(300);
   assert.equal(alive(pids.chrome), false, 'browser group gone');
   assert.equal(alive(pids.server), false, 'server group gone');
+  assert.equal(alive(pids.ffmpeg), false, 'ffmpeg group gone');
+  const left = fs.readdirSync(path.join(ROOT, '.rig/clips')).filter((f) => f.includes('3333k'));
+  assert.deepEqual(left, [], 'no half-written clip is left in the cache');
+});
+
+test('a stalled page is not carried forward by the measurement', { timeout: 90000 }, async () => {
+  const proxy = await startProxy((await getRig()).port);
+  const page = await launch(proxy.origin);
+  pages.push(page);
+  try {
+    await page.goto(`/api/stream?id=${await idOf(long)}`, "!!document.querySelector('video') && document.querySelector('video').readyState >= 3");
+    await page.eval("document.querySelector('video').muted = true; document.querySelector('video').play().then(() => true)");
+    await page.waitFor("document.querySelector('video').currentTime > 1", 20000);
+    const running = await screenPosition(page);
+    assert.equal(running.playing, true, 'a page that is playing reports it');
+    proxy.set({ blackhole: true });
+    await page.eval("document.querySelector('video').currentTime = 179; true");   // far beyond what was read ahead
+    await sleep(1500);
+    const first = await screenPosition(page);
+    await sleep(1000);
+    const second = await screenPosition(page);
+    assert.equal(first.playing, false, 'a page that is not advancing is not playing');
+    assert.equal(gap(second, first), 0, 'and is not carried forward');
+  } finally { proxy.set({ blackhole: false }); await proxy.close(); }
+});
+
+test('gap carries a playing page at its playback rate', () => {
+  const a = { at: 1000, position: 10, playing: true, rate: 2 };
+  const b = { at: 2000, position: 10.5, playing: true, rate: 1 };
+  assert.equal(gap(a, b), 12 - 10.5);
+  assert.equal(gap({ ...a, playing: false }, b), 10 - 10.5);
+});
+
+test('websocket traffic goes through the proxy, is delayed by it, and survives dropAll', { timeout: 60000 }, async () => {
+  const proxy = await startProxy((await getRig()).port);
+  const socket = io(proxy.origin, { transports: ['websocket'], reconnectionDelay: 100 });
+  try {
+    await new Promise((resolve) => socket.once('connect', resolve));
+    proxy.set({ delayMs: 100 });
+    const t = performance.now();
+    await new Promise((resolve) => { socket.once('pong', resolve); socket.emit('ping'); });
+    const rtt = performance.now() - t;
+    assert.ok(rtt >= 190 && rtt <= 400, `round trip ${rtt.toFixed(0)} ms`);
+    proxy.set({ delayMs: 0 });
+    const dropped = new Promise((resolve) => socket.once('disconnect', resolve));
+    proxy.dropAll();
+    await dropped;
+    await new Promise((resolve) => socket.once('connect', resolve));
+  } finally { socket.close(); await proxy.close(); }
+});
+
+test('restart() brings the server back on the same port with its library', { timeout: 120000 }, async () => {
+  const second = await startRigServer({ clips: [silent] });
+  try {
+    const id = second.ids[path.basename(silent)];
+    await second.restart();
+    const r = await fetch(`${second.origin}/api/media?id=${id}`);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).filename, path.basename(silent));
+  } finally { await second.close(); }
+});
+
+test('lanOrigin reaches the server', async () => {
+  const rig = await getRig();
+  assert.notEqual(rig.lanOrigin, undefined);
+  assert.equal((await fetch(`${rig.lanOrigin}/api/system-info`)).status, 200);
+});
+
+test('autoplay: false refuses play() without a click, autoplay: true allows it', { timeout: 60000 }, async () => {
+  const rig = await getRig();
+  const src = `/api/stream?id=${await idOf(silent)}`;
+  const tryPlay = `(async () => { const v = document.createElement('video'); v.src = ${JSON.stringify(src)}; document.body.append(v);
+    try { await v.play(); return 'played'; } catch (e) { return e.name; } })()`;
+  for (const [autoplay, expected] of [[false, 'NotAllowedError'], [true, 'played']]) {
+    const page = await launch(rig.origin, { autoplay });
+    pages.push(page);
+    await page.goto('api/system-info');
+    assert.equal(await page.eval(tryPlay), expected, `autoplay ${autoplay}`);
+  }
+});
+
+test('freeze() stops the page and resume() restarts it', { timeout: 60000 }, async () => {
+  const page = await open(`/api/stream?id=${await idOf(silent)}`);
+  await page.eval("window.__ticks = []; setInterval(() => window.__ticks.push(performance.now()), 100); true");
+  await sleep(1000);
+  await page.freeze();
+  await sleep(2000);
+  await page.resume();
+  await sleep(1000);
+  const ticks = await page.eval('window.__ticks');
+  const gaps = ticks.slice(1).map((t, i) => t - ticks[i]);
+  assert.ok(Math.max(...gaps) > 1500, `longest pause between ticks ${Math.max(...gaps).toFixed(0)} ms`);
+  assert.ok(ticks.length > 15, 'it ticked before and after');
 });

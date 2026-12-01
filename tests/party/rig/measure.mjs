@@ -6,11 +6,12 @@ const READ = `(async () => {
   const v = document.querySelector('video');
   if (!v || v.videoWidth === 0) throw new Error('no decoded video');
   const t0 = performance.now();
+  let fresh = false;
   const frameTime = await new Promise((resolve) => {
     let done = false;
-    const finish = (t) => { if (!done) { done = true; resolve(t); } };
-    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback((now) => finish(now));
-    setTimeout(() => finish(performance.now()), 250);   // a paused video presents no new frame
+    const finish = (t, isNew) => { if (!done) { done = true; fresh = isNew; resolve(t); } };
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback((now) => finish(now, true));
+    setTimeout(() => finish(performance.now(), false), 250);   // a paused or stalled video presents no new frame
   });
   const c = document.createElement('canvas');
   c.width = v.videoWidth; c.height = v.videoHeight;
@@ -22,13 +23,14 @@ const READ = `(async () => {
     const p = ctx.getImageData(${CELL} * i + ${CELL / 2}, y, 1, 1).data;
     if ((p[0] + p[1] + p[2]) / 3 > 128) n += 2 ** i;
   }
-  return { n, t0, frameTime, t1: performance.now(), playing: !v.paused && !v.ended, currentTime: v.currentTime };
+  return { n, t0, frameTime, t1: performance.now(), fresh, rate: v.playbackRate, playing: !v.paused && !v.ended, currentTime: v.currentTime };
 })()`;
 
 /**
- * screenPosition(page) -> { at, position, frame, playing }
+ * screenPosition(page) -> { at, position, frame, playing, rate, fresh }
  * `position` is frame / 50 in seconds of movie time; `at` is when that frame was on screen, in this
- * process's Date.now() milliseconds (the page's own clock, skewed or not, is never used).
+ * process's Date.now() milliseconds (the page's own clock, skewed or not, is never used). `playing` means the
+ * page is not paused and presented a new frame while we looked: a stalled page (buffering, frozen) is not playing.
  */
 export async function screenPosition(page) {
   const sent = Date.now();
@@ -37,15 +39,15 @@ export async function screenPosition(page) {
   // The page spent (t1 - t0) answering; the rest of the round trip is split evenly between the two legs.
   const legs = Math.max(0, received - sent - (r.t1 - r.t0));
   const at = sent + legs / 2 + (r.frameTime - r.t0);
-  return { at, position: r.n / FPS, frame: r.n, playing: r.playing };
+  return { at, position: r.n / FPS, frame: r.n, playing: r.playing && r.fresh, fresh: r.fresh, rate: r.rate };
 }
 
 /**
  * Seconds by which `a` is ahead of `b` at the same instant. A playing page is carried forward to the
- * moment of the later sample; a paused one stays where it is.
+ * moment of the later sample at its playback rate; a paused or stalled one stays where it is.
  */
 export function gap(a, b) {
   const at = Math.max(a.at, b.at);
-  const carry = (s) => (s.playing ? s.position + (at - s.at) / 1000 : s.position);
+  const carry = (s) => (s.playing ? s.position + ((at - s.at) / 1000) * (s.rate ?? 1) : s.position);
   return carry(a) - carry(b);
 }

@@ -1,7 +1,8 @@
 // Test clip whose picture carries its own frame number, so a browser's position can be read from the screen.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { track, trackDir, forgetDir } from './reap.mjs';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -14,12 +15,14 @@ export const BITS = 16;
  * 640x360, 50 fps, 2 s GOP, constant bitrate. Frame N is drawn as 16 white (1) / black (0) cells of 40x40
  * along the top, least significant bit on the left, over a black strip, on a noisy grey background so the
  * constant bitrate has something to spend. Cached under .rig/clips by its arguments.
+ * Returns a promise of the path (with `.child`, the ffmpeg process, while it is being made). A clip that was
+ * not finished is never left in the cache: it is written to a temporary name and renamed.
  */
 export function makeClip({ seconds, kbps = 4000, audio = 'aac' }) {
   const dir = path.join(RIG_DIR, 'clips');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `clip-${seconds}s-${kbps}k-${audio}.mp4`);
-  if (fs.existsSync(file)) return file;
+  if (fs.existsSync(file)) return Object.assign(Promise.resolve(file), { child: null });
 
   const boxes = Array.from({ length: BITS }, (_, i) =>
     `drawbox=x=${CELL * i}:y=0:w=${CELL}:h=${CELL}:color=white:t=fill:enable='mod(floor(n/${2 ** i})\\,2)'`);
@@ -33,12 +36,15 @@ export function makeClip({ seconds, kbps = 4000, audio = 'aac' }) {
     '-g', String(FPS * 2), '-keyint_min', String(FPS * 2), '-sc_threshold', '0');
   if (audio === 'none') args.push('-an'); else args.push('-c:a', audio, '-b:a', '96k', '-shortest');
   args.push('-movflags', '+faststart');
-  const tmp = `${file}.${process.pid}.tmp.mp4`;
-  try {
-    execFileSync('ffmpeg', [...args, tmp], { stdio: ['ignore', 'ignore', 'inherit'] });
-    fs.renameSync(tmp, file);
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
-  return file;
+  const tmp = trackDir(`${file}.${process.pid}.tmp.mp4`);
+  const child = track(spawn('ffmpeg', [...args, tmp], { stdio: ['ignore', 'ignore', 'inherit'], detached: true }));
+  const done = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => {
+      if (code === 0) { fs.renameSync(tmp, file); forgetDir(tmp); resolve(file); return; }
+      fs.rmSync(tmp, { force: true }); forgetDir(tmp);
+      reject(new Error(`ffmpeg exited ${code} making ${file}`));
+    });
+  });
+  return Object.assign(done, { child });
 }

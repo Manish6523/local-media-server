@@ -197,7 +197,7 @@ const ROWS = [
 ];
 
 async function main() {
-  const clip = makeClip({ seconds: 120 });
+  const clip = await makeClip({ seconds: 120 });
   const rig = await startRigServer({ clips: [clip] });
   const id = rig.ids[path.basename(clip)];
   const results = [];

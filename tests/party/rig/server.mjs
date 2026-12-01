@@ -111,7 +111,7 @@ export async function startRigServer({ clips = [], force = false } = {}) {
     }
     console.log('IDS' + JSON.stringify(Object.fromEntries(getAllMedia().map((m) => [m.filename, m.id]))));
   `);
-  const seeded = execFileSync(path.join(ROOT, 'node_modules/.bin/tsx'), [seed], { env, cwd: APP, encoding: 'utf8' });
+  const seeded = await run(path.join(ROOT, 'node_modules/.bin/tsx'), [seed], { env, cwd: APP });
   const ids = JSON.parse(/IDS(\{.*\})/.exec(seeded)[1]);
 
   const histogram = monitorEventLoopDelay({ resolution: 10 });
