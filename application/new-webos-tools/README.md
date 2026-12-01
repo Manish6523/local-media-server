@@ -16,6 +16,13 @@ npm run build:css   # after changing any class name in the app
 npm test            # needs Node 22+, Google Chrome (or CHROME_BIN) and ffmpeg
 ```
 
+`real-server.test.mjs` also runs the real server (`npm run start`) and opens the app from disk as a packaged
+app does. It is skipped until you run this once at the repository root:
+
+```sh
+npm ci && npm run build
+```
+
 Rules for app code:
 
 - No `?.`, `??` or other syntax newer than ES2019.
@@ -23,4 +30,4 @@ Rules for app code:
 - `compat.js` supplies `aspect-ratio` and flexbox `gap` on engines that lack them.
 - `disableBackHistoryAPI` is on, so `nav.js` handles the remote's Back key. A page overrides it with `window.onTVBack`.
 
-The tests run against a mock server in headless desktop Chrome. They do not replace a check on a real TV.
+The other tests run against a mock server. All run in headless desktop Chrome. They do not replace a check on a real TV.
