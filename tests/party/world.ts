@@ -21,6 +21,7 @@ export function world(o: WorldOptions = {}) {
   let sockets = 0;
   let commands = 0;
   const emits: Emit[] = [];
+  const said = new Map<string, Partial<Report>>();
   const durations = new Map<number, number>([[mediaId, o.duration ?? 1000]]);
   const room = new PartyRoom('ABCD', mediaId, o.startPosition ?? 0, {
     now: () => now,
@@ -60,10 +61,30 @@ export function world(o: WorldOptions = {}) {
     cmd(who: Seat, c: Command, id = `c${++commands}`) { return room.command(who.id, id, c); },
     report(who: Seat, r: Partial<Report> = {}) {
       const t = w.latest();
+      said.set(who.id, r);
       room.report(who.id, {
         rev: t.rev, mediaId: t.mediaId, position: positionAt(t, now), buffered: 10, stalled: false, loaded: true,
         hidden: false, blocked: false, ended: false, cannotPlay: false, rtt: 20, ...r,
       });
+    },
+    /** Each is at the target with everything it needs. */
+    ready(...seats: Seat[]) { for (const s of seats) w.report(s); },
+    /** Each is ready again, with what it last said of itself. */
+    readyAgain(seats: Seat[]) { for (const s of seats) w.report(s, said.get(s.id)); },
+    /**
+     * Time passes in ticks while members report every second, first at once. A `null` says nothing, a function
+     * is asked at each report. They stay in step with the ticks, so a step never blocks the server.
+     */
+    live(ms: number, players: [Seat, Partial<Report> | null | (() => Partial<Report> | null)][]) {
+      for (let t = 0; t < ms; t += TICK) {
+        if (t % 1000 === 0) {
+          for (const [s, r] of players) {
+            const now = typeof r === 'function' ? r() : r;
+            if (now) w.report(s, now);
+          }
+        }
+        w.advance(Math.min(TICK, ms - t));
+      }
     },
     timelines(): Timeline[] { return room.snapshot('').timelines; },
     latest(): Timeline { const l = w.timelines(); return l[l.length - 1]; },

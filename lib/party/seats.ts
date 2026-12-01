@@ -16,6 +16,14 @@ export interface Member {
   /** Last report of this connection. */
   report: Report | null;
   reportAt: number;
+  /** Last sign of life of this connection, moved on when the server was blocked. */
+  heardAt: number;
+  /** Has loaded the current title on this connection. */
+  loaded: boolean;
+  /** When the first of the latest run of stalled reports came. */
+  stalledSince: number | null;
+  /** This stall was judged, and is not waited for. */
+  stallDeclined: boolean;
   commandIds: Set<string>;
 }
 
@@ -41,7 +49,8 @@ export class Seats {
   add(name: string, token: string, socketId: string, home: boolean): Member {
     const m: Member = {
       id: `m${++this.ids}`, token, name: this.freeName(name), home, socketId: null, disconnectedAt: 0,
-      released: true, presentSince: 0, report: null, reportAt: 0, commandIds: new Set(),
+      released: true, presentSince: 0, report: null, reportAt: 0, heardAt: 0,
+      loaded: false, stalledSince: null, stallDeclined: false, commandIds: new Set(),
     };
     this.members.set(token, m);
     this.unseatedAt = null;
@@ -54,6 +63,9 @@ export class Seats {
     m.released = false;
     m.socketId = socketId;
     m.report = null; // a refreshed page has nothing loaded
+    m.loaded = false;
+    m.stalledSince = null;
+    m.stallDeclined = false;
     this.emptiedAt = null;
   }
 

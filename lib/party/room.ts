@@ -1,8 +1,9 @@
 // One party: roles, commands and the shared timeline. Pure: time, tokens and sending are injected.
 import {
   BROADCAST_INTERVAL, EMPTY_PAUSE_AFTER, HOST_RECLAIM_LIFETIME, ROOM_LIFETIME, SEAT_RELEASE_AFTER,
-  SILENT_AFTER, type Command, type MemberStatus, type PublicMember, type Report, type Timeline,
+  SILENT_AFTER, type Command, type PublicMember, type Report, type Timeline,
 } from './protocol';
+import { Gathering, type GatherKind } from './gathering';
 import { Seats, type Member } from './seats';
 import { applyEnd, applyPause, applyPlay, applySeek, leadFor, nextAt, positionAt } from './timeline';
 
@@ -42,6 +43,9 @@ export class PartyRoom {
   private steps: Timeline[];
   private lastBroadcast: number;
   private lastMembers = '[]';
+  private readonly gathering = new Gathering();
+  /** Everything up to here has been applied. */
+  private settledAt: number;
 
   private hostId: string | null = null;
   private hostState: HostState = 'open';
@@ -60,6 +64,7 @@ export class PartyRoom {
     this.seats = new Seats(now);
     this.hostGoneAt = now;
     this.lastBroadcast = now;
+    this.settledAt = now;
     const t: Timeline = {
       rev: 1, mediaId, playing: false, intent: false, gathering: false,
       position: Number.isFinite(startPosition) ? startPosition : 0,
@@ -69,6 +74,7 @@ export class PartyRoom {
   }
 
   // ---- seats. Every entry point settles first: what time alone has caused comes before what happens now.
+  // It settles again at the end: what happened may complete a wait at once.
 
   /** Throws when the room has ended. */
   addMember(name: string, socketId: string, home: boolean): { memberId: string; token: string } {
@@ -77,6 +83,7 @@ export class PartyRoom {
     this.disconnect(socketId);
     const m = this.seats.add(name, this.deps.randomToken(), socketId, home);
     this.arrived(m);
+    this.settle();
     return { memberId: m.id, token: m.token };
   }
 
@@ -89,6 +96,7 @@ export class PartyRoom {
     const replacedSocketId = m.socketId !== socketId ? m.socketId : null;
     this.seats.occupy(m, socketId);
     this.arrived(m);
+    this.settle();
     return this.hasEnded() ? null : { memberId: m.id, replacedSocketId };
   }
 
@@ -98,7 +106,7 @@ export class PartyRoom {
     const m = this.seats.bySocket(socketId);
     if (this.status === 'ended' || !m) return;
     this.changePresence(() => this.seats.vacate(m, this.deps.now()));
-    this.emitMembers();
+    this.settle();
   }
 
   leave(memberId: string): void {
@@ -107,12 +115,14 @@ export class PartyRoom {
     if (this.status === 'ended' || !m) return;
     const now = this.deps.now();
     this.changePresence(() => this.seats.remove(m, now));
+    this.gathering.forget(m.id);
     if (m.id === this.hostId) {
       this.hostId = null;
       this.hostGone(now);
     }
     this.enforceHost(now);
-    this.emitMembers();
+    this.settle();
+    this.emitMembers(); // also when that ended the room
   }
 
   private arrived(m: Member): void {
@@ -217,13 +227,16 @@ export class PartyRoom {
    */
   private settle(): void {
     const now = this.deps.now();
+    this.gathering.excuseGap(now - this.settledAt, this.seats.all());
     for (;;) {
       if (this.hasEnded()) return;
       const mark = this.nextMark(now);
       if (!mark) break;
+      this.settledAt = Math.max(this.settledAt, mark.at);
       mark.run();
       if (!this.hasEnded()) this.enforceHost(mark.at);
     }
+    this.settledAt = now;
     this.emitMembers();
   }
 
@@ -251,7 +264,7 @@ export class PartyRoom {
     if (!this.hostLapsed && (this.hostState === 'reserved' || this.hostState === 'open')) {
       marks.push({ at: this.hostGoneAt + HOST_RECLAIM_LIFETIME, run: () => this.lapseHost() });
     }
-    if (seat?.kind === 'expire') marks.push({ at: seat.at, run: () => this.seats.remove(seat.member, seat.at) });
+    if (seat?.kind === 'expire') marks.push({ at: seat.at, run: () => this.expireSeat(seat.member, seat.at) });
     if (emptiedAt !== null && this.emptiedPosition !== null) {
       const at = emptiedAt + EMPTY_PAUSE_AFTER;
       marks.push({ at, run: () => this.pauseEmptied(at) });
@@ -259,14 +272,57 @@ export class PartyRoom {
     if (this.hostState === 'reserved' && this.hostGraceUntil !== null) {
       marks.push({ at: this.hostGraceUntil, run: () => { this.hostGraceUntil = null; } });
     }
+    this.addWaitMarks(marks);
     let first: Mark | null = null;
     for (const m of marks) if (m.at <= now && (!first || m.at < first.at)) first = m;
     return first;
   }
 
+  private addWaitMarks(marks: Mark[]): void {
+    const t = this.latest();
+    const members = this.seats.all();
+    const from = this.settledAt;
+    const change = this.gathering.nextChange(members, t, from);
+    if (change !== null) marks.push({ at: change, run: () => this.gathering.release(change) });
+    const deadline = this.gathering.deadline();
+    if (deadline !== null) {
+      if (this.gathering.evaluate(from, members, t) === 'done') {
+        marks.push({ at: from, run: () => this.resumePlay(from) });
+      } else {
+        const at = Math.max(from, deadline);
+        marks.push({
+          at,
+          run: () => {
+            this.gathering.expire(at, this.seats.all(), this.latest());
+            this.resumePlay(at);
+          },
+        });
+      }
+    }
+    const stall = this.gathering.nextStall(members, t, from);
+    if (stall) marks.push({ at: stall.at, run: () => this.judgeStall(stall.id, stall.at) });
+  }
+
+  private expireSeat(m: Member, at: number): void {
+    this.seats.remove(m, at);
+    this.gathering.forget(m.id);
+  }
+
+  private judgeStall(id: string, at: number): void {
+    const m = this.seats.byId(id);
+    if (!m) return;
+    if (!this.gathering.canWaitForStall(id, at)) {
+      this.gathering.declineStall(m, at);
+      return;
+    }
+    this.gathering.caused(id, at);
+    this.go(applySeek(this.latest(), positionAt(this.latest(), at), this.commandAt(at)), at, 'stall');
+  }
+
   private pauseEmptied(at: number): void {
+    this.gathering.cancel(at);
     const t = applyPause(this.latest(), this.commandAt(at));
-    this.publish({ ...t, position: positionAt({ ...t, position: this.emptiedPosition ?? t.position }, at) });
+    this.publish({ ...t, gathering: false, position: positionAt({ ...t, position: this.emptiedPosition ?? t.position }, at) });
     this.emptiedPosition = null;
   }
 
@@ -290,6 +346,7 @@ export class PartyRoom {
 
   private end(reason: 'hostGone' | 'empty'): void {
     this.status = 'ended';
+    this.gathering.cancel(this.deps.now());
     this.deps.emit('all', 'ended', { reason });
   }
 
@@ -298,6 +355,7 @@ export class PartyRoom {
     const t = this.latest();
     const duration = this.durationOf(t.mediaId);
     if (duration === 0 || duration === t.duration) return false; // a known duration is not forgotten
+    this.gathering.adopt(t.rev + 1); // a wait goes on
     this.publish({ ...t, rev: t.rev + 1, duration, position: Math.min(t.position, duration) });
     return true;
   }
@@ -313,7 +371,9 @@ export class PartyRoom {
     this.settle();
     if (this.status !== 'waiting' || !this.canCommand(memberId)) return false;
     this.status = 'started';
-    this.go(applyPlay(this.latest(), this.commandAt(this.deps.now())));
+    const now = this.deps.now();
+    this.go(applyPlay(this.latest(), this.commandAt(now)), now, 'start');
+    this.settle();
     return true;
   }
 
@@ -328,6 +388,7 @@ export class PartyRoom {
     m.commandIds.add(commandId);
     if (m.commandIds.size > COMMAND_IDS_KEPT) m.commandIds.delete(m.commandIds.values().next().value as string);
     this.apply(c);
+    this.settle();
     return { ok: true };
   }
 
@@ -337,34 +398,74 @@ export class PartyRoom {
     const at = this.commandAt(now);
     switch (c.type) {
       case 'play':
-        if (!t.intent || !t.playing) this.go(applyPlay(t, at));
+        if (!t.intent) this.play(applyPlay(t, at), now); // waiting or playing already does
         break;
       case 'pause':
         this.pause(now);
         break;
       case 'seek':
-        this.go(applySeek(t, c.to, at));
+        this.go(applySeek(t, c.to, at), now, 'seek');
         break;
       case 'media':
-        this.go({
-          ...t, rev: t.rev + 1, mediaId: c.mediaId, position: 0, at, playing: true, intent: true,
-          duration: this.durationOf(c.mediaId),
-        });
+        this.changeTitle(c.mediaId, at, now);
         break;
       case 'continue':
+        if (this.gathering.waiting) this.resumePlay(now);
+        break;
       case 'waitForAll':
+        this.gathering.waitForAll(now, this.seats.all());
         break;
     }
   }
 
-  /** Start, play, seek and media pass through here: the place to wait for members first. */
-  private go(next: Timeline): void {
-    this.publish(next);
+  private play(next: Timeline, now: number): void {
+    if (this.gathering.mustWaitToPlay(now, this.seats.all(), this.latest(), next.position)) this.go(next, now, 'play');
+    else this.publish(next);
+  }
+
+  private changeTitle(mediaId: number, at: number, now: number): void {
+    const t = this.latest();
+    if (mediaId !== t.mediaId) {
+      for (const m of this.seats.all()) {
+        m.loaded = false;
+        m.stalledSince = null;
+        m.stallDeclined = false;
+      }
+    }
+    // Paused, they are given the same time to load before the next play.
+    this.gathering.expect(now, this.seats.connected().map((m) => m.id));
+    this.go({ ...t, rev: t.rev + 1, mediaId, position: 0, at, duration: this.durationOf(mediaId) }, now, 'start');
+  }
+
+  /** Start, seek, media, stalls, and play that must wait: a room that wants to play first waits at the target. */
+  private go(next: Timeline, now: number, kind: GatherKind): void {
+    if (!next.intent) {
+      this.publish(next);
+      return;
+    }
+    const held: Timeline = { ...next, playing: false, gathering: true };
+    const there = this.seats.connected().filter((m) => kind === 'start' || m.loaded || this.gathering.isExpected(m, now));
+    this.gathering.begin(now, held.rev, kind, there.map((m) => m.id));
+    if (this.gathering.evaluate(now, this.seats.all(), held) === 'waiting') {
+      this.publish(held);
+      return;
+    }
+    this.gathering.cancel(now);
+    this.publish({ ...next, playing: true, gathering: false });
+  }
+
+  /** The wait is over: on from its target. */
+  private resumePlay(at: number): void {
+    const t = this.latest();
+    this.gathering.cancel(at);
+    this.publish({ ...t, rev: t.rev + 1, playing: true, gathering: false, at: this.commandAt(at) });
   }
 
   private pause(issuedAt: number): void {
     const t = this.latest();
-    if (t.intent || t.playing) this.publish(applyPause(t, this.commandAt(issuedAt)));
+    if (!t.intent && !t.playing) return;
+    this.gathering.cancel(issuedAt);
+    this.publish({ ...applyPause(t, this.commandAt(issuedAt)), gathering: false });
   }
 
   private commandAt(issuedAt: number): number {
@@ -378,14 +479,30 @@ export class PartyRoom {
     this.settle();
     const m = this.seats.byId(memberId);
     if (this.status === 'ended' || !m || m.socketId === null || typeof r !== 'object' || r === null) return;
+    m.heardAt = this.deps.now();
+    // Of another title, or of none: a sign of life and nothing else.
+    if (num(r.mediaId) === this.latest().mediaId) this.take(m, r);
+    this.settle();
+  }
+
+  private take(m: Member, r: Report): void {
     m.report = {
       rev: num(r.rev), mediaId: num(r.mediaId), position: num(r.position), buffered: num(r.buffered),
       stalled: r.stalled === true, loaded: r.loaded === true, hidden: r.hidden === true, blocked: r.blocked === true,
       ended: r.ended === true, cannotPlay: r.cannotPlay === true,
       rtt: Number.isFinite(r.rtt) && r.rtt >= 0 ? r.rtt : m.report?.rtt ?? 0,
     };
-    m.reportAt = this.deps.now();
-    this.emitMembers();
+    m.reportAt = m.heardAt;
+    if (m.report.loaded) {
+      m.loaded = true;
+      this.gathering.hasLoaded(m.id);
+    }
+    if (m.report.stalled && !m.report.ended) {
+      m.stalledSince ??= m.heardAt;
+    } else {
+      m.stalledSince = null;
+      m.stallDeclined = false;
+    }
   }
 
   // ---- timeline and lists
@@ -436,20 +553,11 @@ export class PartyRoom {
   }
 
   private publicMembers(): PublicMember[] {
+    const t = this.latest();
     return this.seats.all().filter((m) => !m.released).map((m) => ({
-      id: m.id, name: m.name, isHost: this.isHost(m.id), home: m.home, status: this.statusOf(m),
-      waitingFor: false, socketId: m.socketId,
+      id: m.id, name: m.name, isHost: this.isHost(m.id), home: m.home, status: this.gathering.status(m, t.mediaId),
+      waitingFor: this.gathering.isWaitingFor(m, this.settledAt, t), socketId: m.socketId,
     }));
-  }
-
-  private statusOf(m: Member): MemberStatus {
-    const r = m.report;
-    if (m.socketId === null) return 'reconnecting';
-    if (!r || r.mediaId !== this.latest().mediaId) return 'loading';
-    if (r.cannotPlay) return 'cannotPlay';
-    if (r.blocked) return 'blocked';
-    if (r.hidden) return 'hidden';
-    return r.loaded ? 'insync' : 'loading';
   }
 }
 

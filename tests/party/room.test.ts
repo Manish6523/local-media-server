@@ -1006,8 +1006,9 @@ test('an internet member returning after the 10 min of the host ends the party a
 });
 
 test('a film found to be shorter than where it plays ends in the same tick', () => {
-  const { w, host } = party({ duration: 0 });
+  const { w, host, guest } = party({ duration: 0 });
   w.cmd(host, { type: 'seek', to: 20 });
+  w.ready(host, guest);
   w.advance(5000);
   w.durations.set(7, 22);
   w.room.tick();
@@ -1278,27 +1279,35 @@ const gap = (r: () => number) => {
 test('the same events give the same room whether it ticks every 250 ms, every 4 s or never', () => {
   const seen = { ended: 0, started: 0, hosts: 0 };
   for (let seed = 1; seed <= 300; seed++) {
-    const run = (tick: number) => {
+    // A server blocked for seconds excuses members the room waits for, so there everyone is ready at once and
+    // no wait lasts. Ticks up to 1 s apart give the same room with the waits as they come.
+    const run = (tick: number, ready: boolean) => {
       const r = random(seed);
       const w = world({ duration: 120, tick });
       const seats: Seat[] = [];
       const trace: unknown[] = [];
       seats.push(w.join('A'), w.join('B', seed % 3 > 0), w.join('C', false));
       if (seed % 4) w.room.start(seats[0].id); // the others stay a lobby until somebody starts
+      if (ready) w.readyAgain(seats);
       for (let i = 0; i < 60; i++) {
         w.advance(gap(r));
+        w.room.tick(); // reports are made from what the room shows
+        if (ready) w.readyAgain(seats);
         act(w, seats, r);
+        if (ready) w.readyAgain(seats);
         if (i === 59) w.room.tick();
         const t = w.latest();
         trace.push({ i, hosts: w.hosts(), status: w.room.status, playing: t.playing, intent: t.intent, rev: t.rev, at: t.at, position: w.position(), members: names(w) });
       }
       return trace as { i: number; hosts: string[]; status: string; position: number }[];
     };
-    const often = run(250);
-    for (const other of [run(4000), run(Infinity)]) {
+    const often = run(250, true);
+    const pairs = [[run(4000, true), often], [run(Infinity, true), often]];
+    if (seed % 4 === 1) pairs.push([run(1000, false), run(250, false)]);
+    for (const [other, base] of pairs) {
       other.forEach((o, i) => {
-        near(o.position, often[i].position, 0.001);
-        assert.deepEqual({ ...o, position: 0 }, { ...often[i], position: 0 }, `seed ${seed}`);
+        near(o.position, base[i].position, 0.001);
+        assert.deepEqual({ ...o, position: 0 }, { ...base[i], position: 0 }, `seed ${seed}`);
       });
     }
     if (often[often.length - 1].status === 'ended') seen.ended++;
