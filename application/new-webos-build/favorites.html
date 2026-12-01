@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <title>VidLock — Favorites</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <script src="vendor/tailwindcss.js"></script>
+  <link rel="stylesheet" href="vendor/tailwind.min.css">
   <script src="vendor/lucide.min.js"></script>
   <link rel="stylesheet" href="styles.css">
   <style>
@@ -23,9 +23,7 @@
       border: 1px solid rgba(255, 255, 255, 0.22);
     }
     .apple-card {
-      background: rgba(255, 255, 255, 0.07);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
+      background: rgba(16, 18, 24, 0.78);
     }
   </style>
 </head>
@@ -33,8 +31,8 @@
 
   <!-- Fullscreen Luminous Ambient Spotlight Backdrop -->
   <div class="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#0b0c10]">
-    <img id="catalog-bg-img-a" src="" alt="" class="absolute inset-0 w-full h-full object-cover object-center opacity-0 brightness-110 scale-105 transition-all duration-700 ease-out">
-    <img id="catalog-bg-img-b" src="" alt="" class="absolute inset-0 w-full h-full object-cover object-center opacity-0 brightness-110 scale-105 transition-all duration-700 ease-out">
+    <img id="catalog-bg-img-a" src="" alt="" class="absolute inset-0 w-full h-full object-cover object-center opacity-0 transition-opacity duration-300 ease-out">
+    <img id="catalog-bg-img-b" src="" alt="" class="absolute inset-0 w-full h-full object-cover object-center opacity-0 transition-opacity duration-300 ease-out">
     <div class="absolute inset-0 apple-scrim-left"></div>
     <div class="absolute inset-0 apple-scrim-bottom"></div>
   </div>

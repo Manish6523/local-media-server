@@ -13,6 +13,30 @@ const API = {
     return `${this.serverUrl}${path.startsWith('/') ? '' : '/'}${path}`;
   },
 
+  resolveThumbUrl(path, width = 400) {
+    const full = this.resolveUrl(path);
+    if (!full || !full.includes('/api/static/')) return full;
+    return full.includes('?') ? `${full}&w=${width}` : `${full}?w=${width}`;
+  },
+
+  _readCache(key, maxAgeMs = 45000) {
+    try {
+      const raw = sessionStorage.getItem(`vidlock_cache:${this.serverUrl}:${key}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || (Date.now() - parsed.ts) > maxAgeMs) return null;
+      return parsed.data;
+    } catch {
+      return null;
+    }
+  },
+
+  _writeCache(key, data) {
+    try {
+      sessionStorage.setItem(`vidlock_cache:${this.serverUrl}:${key}`, JSON.stringify({ ts: Date.now(), data }));
+    } catch { /* ignore quota errors */ }
+  },
+
   async get(endpoint) {
     const url = `${this.serverUrl}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
     const res = await fetch(url, { cache: 'no-store' });
@@ -43,6 +67,9 @@ const API = {
   },
 
   async getHomeFeed() {
+    const cached = this._readCache('homeFeed', 45000);
+    if (cached) return cached;
+
     const now = Date.now();
     try {
       const [media, continueWatching, recentlyAdded, favorites] = await Promise.all([
@@ -51,12 +78,14 @@ const API = {
         this.get(`/api/recently-added?t=${now}`).catch(() => []),
         this.get(`/api/favorites?limit=10&t=${now}`).catch(() => [])
       ]);
-      return {
+      const feed = {
         media: Array.isArray(media) ? media : [],
         continueWatching: Array.isArray(continueWatching) ? continueWatching : [],
         recentlyAdded: Array.isArray(recentlyAdded) ? recentlyAdded : [],
         favorites: Array.isArray(favorites) ? favorites : []
       };
+      if (feed.media.length > 0) this._writeCache('homeFeed', feed);
+      return feed;
     } catch {
       return { media: [], continueWatching: [], recentlyAdded: [], favorites: [] };
     }
@@ -105,10 +134,12 @@ const API = {
   },
 
   async saveProgress(id, currentTime, duration) {
+    try { sessionStorage.removeItem(`vidlock_cache:${this.serverUrl}:homeFeed`); } catch {}
     return this.put('/api/watch-progress', { id, currentTime, duration }).catch(() => {});
   },
 
   async toggleFavorite(id, isFavorite) {
+    try { sessionStorage.removeItem(`vidlock_cache:${this.serverUrl}:homeFeed`); } catch {}
     return this.put('/api/toggle-favorite', { id, isFavorite });
   },
 

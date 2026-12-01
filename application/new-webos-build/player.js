@@ -255,6 +255,17 @@ class PlayerView {
         this.closeTrackMenu();
         return;
       }
+      if (this.osdVisible) {
+        const osd = document.getElementById('player-osd');
+        if (osd) osd.style.opacity = '0';
+        this.osdVisible = false;
+        this.updateSubtitlePosition();
+        if (this.osdTimer) {
+          clearTimeout(this.osdTimer);
+          this.osdTimer = null;
+        }
+        return;
+      }
       this.goBackToDetail();
     };
 
@@ -454,6 +465,19 @@ class PlayerView {
       const keyCode = e.keyCode;
       const key = e.key;
 
+      // Handle Back / Backspace / Escape in capture phase BEFORE triggerOSD() runs
+      if (
+        key === 'Escape' ||
+        key === 'XF86Back' ||
+        keyCode === 461 ||
+        (key === 'Backspace' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (window.onTVBack) window.onTVBack();
+        return;
+      }
+
       // Dedicated LG Remote Hardware Transport Keys (Rewind 412, Fast-Forward 417, Stop 413)
       if (keyCode === 412) {
         e.preventDefault();
@@ -627,8 +651,8 @@ class PlayerView {
 
     const addOption = (label, isActive, onSelect) => {
       const btn = document.createElement('button');
-      btn.className = `focusable w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition-all ${
-        isActive ? 'bg-white text-black' : 'text-white/90 hover:bg-white/10'
+      btn.className = `focusable w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold text-left transition-all ${
+        isActive ? 'bg-white text-black shadow' : 'bg-white/10 text-white/90 hover:bg-white/15'
       }`;
       btn.innerHTML = `
         <span class="truncate pr-2">${label}</span>
@@ -650,12 +674,12 @@ class PlayerView {
       wrap.appendChild(lbl);
 
       const row = document.createElement('div');
-      row.className = 'grid gap-1.5';
+      row.className = 'grid gap-2';
       row.style.gridTemplateColumns = `repeat(${items.length}, minmax(0, 1fr))`;
 
       items.forEach(item => {
         const b = document.createElement('button');
-        b.className = `focusable py-2 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+        b.className = `focusable py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
           item.active
             ? 'bg-white text-black shadow'
             : 'bg-white/10 text-white/85 hover:bg-white/15'

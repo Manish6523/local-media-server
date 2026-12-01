@@ -73,6 +73,14 @@ class HomeView {
   }
 
   renderHero(item) {
+    if (!item || (this.currentHero && String(this.currentHero.id) === String(item.id))) return;
+    if (this.heroDebounceTimer) clearTimeout(this.heroDebounceTimer);
+    this.heroDebounceTimer = setTimeout(() => {
+      this._applyHero(item);
+    }, 180);
+  }
+
+  _applyHero(item) {
     if (!item) return;
     this.currentHero = item;
 
@@ -84,10 +92,11 @@ class HomeView {
     const badgeRating = document.getElementById('hero-badge-rating');
     const badgeGenre = document.getElementById('hero-badge-genre');
 
+    gsap.killTweensOf([titleEl, overviewEl]);
     gsap.to([titleEl, overviewEl], {
       opacity: 0,
-      y: 10,
-      duration: 0.25,
+      y: 8,
+      duration: 0.16,
       onComplete: () => {
         titleEl.innerText = item.title;
         overviewEl.innerText = item.overview || "High-bitrate cinema streaming directly from your local home network.";
@@ -98,11 +107,12 @@ class HomeView {
         badgeRating.querySelector('span').innerText = !isNaN(parseFloat(rawRating)) ? parseFloat(rawRating).toFixed(1) : rawRating;
         badgeGenre.innerText = item.genres ? item.genres.split(',').slice(0, 3).join(' • ') : "Drama • Thriller";
 
-        gsap.to([titleEl, overviewEl], { opacity: 1, y: 0, duration: 0.5 });
+        gsap.to([titleEl, overviewEl], { opacity: 1, y: 0, duration: 0.25 });
       }
     });
 
-    const backdropSrc = item.backdrop ? window.API.resolveUrl(item.backdrop) : (item.poster ? window.API.resolveUrl(item.poster) : '');
+    const rawBg = item.backdrop || item.poster;
+    const backdropSrc = rawBg ? window.API.resolveThumbUrl(rawBg, 1280) : '';
     if (backdropSrc) {
       bgImg.src = backdropSrc;
     }
@@ -224,15 +234,15 @@ class HomeView {
     items.forEach(item => {
       const card = document.createElement('a');
       const isLandscape = variant === "landscape";
-      const widthClass = isLandscape ? "w-[340px] aspect-[16/9]" : "w-[200px] aspect-[2/3]";
+      const widthClass = isLandscape ? "w-[21rem] aspect-[16/9]" : "w-[12.5rem] aspect-[2/3]";
 
       // Direct multi-page link to detail.html
       card.href = `detail.html?id=${item.id}`;
-      card.className = `media-card focusable shrink-0 relative rounded-2xl glass-panel border border-white/10 ${widthClass}`;
+      card.className = `media-card focusable shrink-0 relative rounded-2xl bg-[#14161c] border border-white/10 ${widthClass}`;
 
       const imgSrc = isLandscape
-        ? (item.backdrop || item.poster ? window.API.resolveUrl(item.backdrop || item.poster) : '')
-        : (item.poster ? window.API.resolveUrl(item.poster) : '');
+        ? (item.backdrop || item.poster ? window.API.resolveThumbUrl(item.backdrop || item.poster, 520) : '')
+        : (item.poster ? window.API.resolveThumbUrl(item.poster, 340) : '');
 
       let progressHtml = '';
       if (showProgress && item.watch_progress && item.runtime) {
@@ -244,16 +254,31 @@ class HomeView {
         `;
       }
 
+      const subLabel = item.type === 'show'
+        ? `Season ${item.season || 1} · Episode ${item.episode_start || 1}`
+        : (item.year || 'Movie');
+
       card.innerHTML = `
         <div class="w-full h-full rounded-2xl overflow-hidden relative">
           <img src="${imgSrc}" alt="${item.title}" class="w-full h-full object-cover object-top" loading="lazy">
-          <div class="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-3.5">
+          <div class="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent flex flex-col justify-end p-3.5">
             <span class="text-xs sm:text-sm font-bold text-white truncate drop-shadow">${item.title}</span>
-            <span class="text-[10px] sm:text-[11px] text-white/70 font-mono drop-shadow">${item.year || (item.season ? 'Season ' + item.season : 'Movie')}</span>
+            <span class="text-[10px] sm:text-[11px] text-white/80 font-mono drop-shadow">${subLabel}</span>
           </div>
           ${progressHtml}
         </div>
       `;
+
+      if (isLandscape && item.type === 'show') {
+        const imgEl = card.querySelector('img');
+        window.API.getEpisodeThumbnail(item.id)
+          .then(data => {
+            if (imgEl && data && data.thumbnail) {
+              imgEl.src = window.API.resolveThumbUrl(data.thumbnail, 520);
+            }
+          })
+          .catch(() => {});
+      }
       scrollRow.appendChild(card);
     });
 

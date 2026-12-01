@@ -1,7 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
+import crypto from 'crypto';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { PATHS } from '@/lib/paths';
+import { FFMPEG } from '@/lib/ffmpeg';
+
+const execFileAsync = promisify(execFile);
+const IMG_CACHE_DIR = path.join(os.tmpdir(), 'vidlock-img-cache');
+
+async function getResizedImagePath(srcPath: string, width: number, mtimeMs: number): Promise<string | null> {
+  try {
+    if (!fs.existsSync(IMG_CACHE_DIR)) fs.mkdirSync(IMG_CACHE_DIR, { recursive: true });
+    const hash = crypto.createHash('md5').update(`${srcPath}:${width}:${mtimeMs}`).digest('hex');
+    const outPath = path.join(IMG_CACHE_DIR, `${hash}.jpg`);
+    if (fs.existsSync(outPath)) return outPath;
+
+    await execFileAsync(FFMPEG, [
+      '-y', '-v', 'quiet',
+      '-i', srcPath,
+      '-vf', `scale='min(${width},iw)':-2`,
+      '-q:v', '4',
+      '-frames:v', '1',
+      outPath
+    ], { timeout: 8000 });
+
+    return fs.existsSync(outPath) ? outPath : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(
   request: NextRequest,
@@ -25,19 +55,30 @@ export async function GET(
   }
 
   const safePath = path.normalize(filename).replace(/^(\.\.[/\\])+/, "");
-  const filePath = path.join(basePath, safePath);
+  let filePath = path.join(basePath, safePath);
 
   if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     return new NextResponse('Not Found', { status: 404 });
   }
 
+  let stat = fs.statSync(filePath);
+  const wParam = parseInt(request.nextUrl.searchParams.get('w') || '0', 10);
+  let servedResized = false;
+  if (wParam >= 120 && wParam <= 1280) {
+    const resized = await getResizedImagePath(filePath, wParam, stat.mtimeMs);
+    if (resized) {
+      filePath = resized;
+      stat = fs.statSync(filePath);
+      servedResized = true;
+    }
+  }
+
   const ext = path.extname(filePath).toLowerCase();
   let mimeType = 'application/octet-stream';
-  if (ext === '.jpg' || ext === '.jpeg') mimeType = 'image/jpeg';
+  if (servedResized || ext === '.jpg' || ext === '.jpeg') mimeType = 'image/jpeg';
   else if (ext === '.png') mimeType = 'image/png';
   else if (ext === '.webp') mimeType = 'image/webp';
 
-  const stat = fs.statSync(filePath);
   const stream = fs.createReadStream(filePath);
 
   const webStream = new ReadableStream({
@@ -56,7 +97,7 @@ export async function GET(
     headers: {
       'Content-Type': mimeType,
       'Content-Length': stat.size.toString(),
-      'Cache-Control': 'public, max-age=86400',
+      'Cache-Control': servedResized ? 'public, max-age=604800, immutable' : 'public, max-age=86400',
     },
   });
 }

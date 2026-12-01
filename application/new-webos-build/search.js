@@ -207,7 +207,7 @@ class SearchView {
       card.className = 'media-card focusable group relative rounded-2xl apple-card overflow-hidden aspect-[2/3]';
 
       const imgPath = item.poster || item.backdrop;
-      const imgSrc = imgPath ? window.API.resolveUrl(imgPath) : '';
+      const imgSrc = imgPath ? window.API.resolveThumbUrl(imgPath, 340) : '';
       const rawRating = item.rating ? String(item.rating).split('/')[0].trim() : '';
       const ratingNum = rawRating && !isNaN(parseFloat(rawRating)) ? parseFloat(rawRating).toFixed(1) : '';
       const isShow = item.type === 'show';
@@ -270,7 +270,8 @@ class SearchView {
       spotMeta.innerText = parts.join('  ·  ');
     }
 
-    const src = item.backdrop ? window.API.resolveUrl(item.backdrop) : (item.poster ? window.API.resolveUrl(item.poster) : '');
+    const rawBg = item.backdrop || item.poster;
+    const src = rawBg ? window.API.resolveThumbUrl(rawBg, 960) : '';
     if (!src || src === this.currentBgSrc) return;
 
     if (this.bgTimer) clearTimeout(this.bgTimer);
@@ -292,19 +293,19 @@ class SearchView {
         curImg.style.zIndex = '1';
 
         requestAnimationFrame(() => {
-          nextImg.classList.remove('opacity-0', 'scale-105');
-          nextImg.classList.add('opacity-90', 'scale-100');
-          curImg.classList.remove('opacity-90', 'scale-100');
-          curImg.classList.add('opacity-0', 'scale-105');
+          nextImg.classList.remove('opacity-0');
+          nextImg.classList.add('opacity-90');
+          curImg.classList.remove('opacity-90');
+          curImg.classList.add('opacity-0');
         });
       };
 
-      nextImg.classList.remove('opacity-90', 'scale-100');
-      nextImg.classList.add('opacity-0', 'scale-105');
+      nextImg.classList.remove('opacity-90');
+      nextImg.classList.add('opacity-0');
       nextImg.onload = reveal;
       nextImg.src = src;
       if (nextImg.complete) reveal();
-    }, 80);
+    }, 200);
   }
 }
 

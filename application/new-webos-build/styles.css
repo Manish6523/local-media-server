@@ -1,6 +1,4 @@
-/* VidLock LG webOS TV — Complete Styling with Player & Details Modal */
-@import url('https://fonts.googleapis.com/css2?family=Syne:wght@500;700;800&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Space+Grotesk:wght@500;700&display=swap');
-@import url('https://api.fontshare.com/v2/css?f[]=clash-display@500,600,700&display=swap');
+/* VidLock LG webOS TV — Complete Styling with Player & Details Modal (Offline-safe fonts) */
 
 :root {
   --font-display: 'Clash Display', 'Syne', system-ui, -apple-system, sans-serif;
@@ -20,6 +18,58 @@
   -webkit-user-select: none;
 }
 
+button {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.bg-white {
+  background-color: #ffffff !important;
+}
+
+.text-black {
+  color: #000000 !important;
+}
+
+/* Explicit rgba() fallbacks for older webOS Chromium that drops rgb(r g b / a) */
+.bg-white\/5 { background-color: rgba(255, 255, 255, 0.05) !important; }
+.bg-white\/10 { background-color: rgba(255, 255, 255, 0.10) !important; }
+.bg-white\/12 { background-color: rgba(255, 255, 255, 0.12) !important; }
+.bg-white\/15 { background-color: rgba(255, 255, 255, 0.15) !important; }
+.bg-white\/20 { background-color: rgba(255, 255, 255, 0.20) !important; }
+.bg-black\/40 { background-color: rgba(0, 0, 0, 0.40) !important; }
+.bg-black\/45 { background-color: rgba(0, 0, 0, 0.45) !important; }
+.bg-black\/55 { background-color: rgba(0, 0, 0, 0.55) !important; }
+.bg-black\/65 { background-color: rgba(0, 0, 0, 0.65) !important; }
+.text-white\/90 { color: rgba(255, 255, 255, 0.90) !important; }
+.text-white\/85 { color: rgba(255, 255, 255, 0.85) !important; }
+.text-white\/80 { color: rgba(255, 255, 255, 0.80) !important; }
+.text-white\/75 { color: rgba(255, 255, 255, 0.75) !important; }
+.text-white\/70 { color: rgba(255, 255, 255, 0.70) !important; }
+.text-white\/60 { color: rgba(255, 255, 255, 0.60) !important; }
+.text-white\/55 { color: rgba(255, 255, 255, 0.55) !important; }
+
+html {
+  font-size: 16px;
+}
+
+@media (min-width: 1280px) {
+  html {
+    font-size: 21px;
+  }
+}
+
+@media (min-width: 2400px) {
+  html {
+    font-size: 30px;
+  }
+}
+
 html, body {
   width: 100%;
   height: 100%;
@@ -37,8 +87,18 @@ body {
   scrollbar-width: none; /* Hide scrollbar for TV */
 }
 
-body::-webkit-scrollbar {
-  display: none;
+body::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.scrollbar-none,
+.no-scrollbar {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
 }
 
 .font-display {
@@ -55,22 +115,22 @@ body::-webkit-scrollbar {
   letter-spacing: 0.04em;
 }
 
-/* Glassmorphism & Translucency (Clean, luminous glass without dirty shadows) */
+/* Glassmorphism & Translucency (TV GPU friendly: lighter blur, zero expensive shadow) */
 .glass-panel {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 100%);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.04) 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: none !important;
 }
 
 .glass-pill {
-  background: rgba(255, 255, 255, 0.10);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow: none !important;
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease;
 }
 
 /* Bright, Soft Cinema Vignettes (Artwork is fully visible & vibrant) */
@@ -95,17 +155,15 @@ body::-webkit-scrollbar {
 
 /* Focused Element State (LG Magic Remote & D-pad Spatial Focus) */
 .focusable {
-  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1),
-              box-shadow 0.28s cubic-bezier(0.16, 1, 0.3, 1),
-              background 0.25s cubic-bezier(0.16, 1, 0.3, 1),
-              color 0.2s ease;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
   outline: none !important;
   cursor: pointer;
+  will-change: transform;
 }
 
 .focusable.focused {
-  transform: translateY(-3px) scale3d(1.04, 1.04, 1) !important;
-  box-shadow: 0 0 0 1.5px #ffffff, 0 0 24px rgba(255, 255, 255, 0.4) !important;
+  transform: translateY(-2px) scale3d(1.04, 1.04, 1) !important;
+  box-shadow: 0 0 0 2px #ffffff !important;
   z-index: 50 !important;
 }
 

@@ -4,18 +4,29 @@
   <meta charset="UTF-8">
   <title>VidLock — Player</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <script src="vendor/tailwindcss.js"></script>
+  <link rel="stylesheet" href="vendor/tailwind.min.css">
   <script src="vendor/lucide.min.js"></script>
   <script src="vendor/hls.min.js"></script>
   <script src="vendor/gsap.min.js"></script>
   <link rel="stylesheet" href="styles.css">
   <style>
     .player-glass {
-      background: rgba(255, 255, 255, 0.16);
-      backdrop-filter: blur(28px) saturate(180%);
-      -webkit-backdrop-filter: blur(28px) saturate(180%);
+      background: rgba(14, 16, 22, 0.52);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 8px 28px rgba(0, 0, 0, 0.32);
+    }
+    #player-track-menu {
+      background: rgba(14, 16, 22, 0.66) !important;
+      backdrop-filter: blur(24px) saturate(160%);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
       border: 1px solid rgba(255, 255, 255, 0.24);
-      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 20px 50px rgba(0, 0, 0, 0.5);
+    }
+    #player-track-menu .focusable.focused {
+      transform: scale3d(1.02, 1.02, 1) !important;
+      box-shadow: 0 0 0 2px #0b0c10, 0 0 0 4px #ffffff !important;
     }
     .player-scrim-top {
       background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, transparent 100%);
@@ -102,7 +113,7 @@
     
     <!-- Top Scrim & Controls -->
     <div class="player-scrim-top px-8 sm:px-12 pt-8 pb-16 flex items-center justify-between gap-4 pointer-events-auto">
-      <div class="flex items-center gap-4 min-w-0">
+      <div class="flex items-center gap-4 flex-1 min-w-0">
         <button id="player-btn-back" class="focusable w-11 h-11 rounded-full player-glass flex items-center justify-center text-white shrink-0">
           <i data-lucide="arrow-left" class="w-5 h-5"></i>
         </button>
@@ -150,14 +161,14 @@
         </a>
 
         <!-- Floating Selector Menu (Audio / Subtitles / Speed) -->
-        <div id="player-track-menu" class="hidden absolute top-full right-0 mt-3 w-72 rounded-2xl player-glass p-2.5 flex flex-col gap-1.5 shadow-2xl z-40">
-          <div class="flex items-center justify-between px-2.5 py-1 border-b border-white/10 mb-1">
-            <span id="player-menu-title" class="text-[11px] font-mono uppercase tracking-wider text-white/60">Select</span>
-            <button id="player-menu-close" class="focusable p-1 rounded-full hover:bg-white/15 text-white/70 hover:text-white">
+        <div id="player-track-menu" class="hidden absolute top-full right-0 mt-3 w-80 rounded-2xl player-glass p-4 flex flex-col gap-2 shadow-2xl z-40">
+          <div class="flex items-center justify-between px-2 pb-2.5 border-b border-white/15">
+            <span id="player-menu-title" class="text-[11px] font-mono font-bold uppercase tracking-wider text-white/75">Select</span>
+            <button id="player-menu-close" class="focusable p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white">
               <i data-lucide="x" class="w-3.5 h-3.5"></i>
             </button>
           </div>
-          <div id="player-menu-list" class="flex flex-col gap-1.5 max-h-[60vh] overflow-y-auto overflow-x-hidden px-3 py-3 -mx-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"></div>
+          <div id="player-menu-list" class="no-scrollbar flex flex-col gap-2 max-h-[60vh] overflow-y-auto overflow-x-hidden px-1.5 py-2"></div>
         </div>
       </div>
     </div>

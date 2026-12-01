@@ -107,7 +107,8 @@ class DetailView {
 
     // Ambient Backdrop
     const bgImg = document.getElementById('detail-bg-img');
-    const backdropSrc = item.backdrop ? window.API.resolveUrl(item.backdrop) : (item.poster ? window.API.resolveUrl(item.poster) : '');
+    const rawBg = item.backdrop || item.poster;
+    const backdropSrc = rawBg ? window.API.resolveThumbUrl(rawBg, 1280) : '';
     if (backdropSrc) {
       bgImg.src = backdropSrc;
       bgImg.classList.remove('opacity-0');
@@ -288,12 +289,12 @@ class DetailView {
 
     const streamUrl = window.API.getStreamUrl(targetId);
     const startSec = this.mediaItem.runtime ? Math.floor((this.mediaItem.runtime * 60) * 0.25) : 120;
-    videoEl.src = `${streamUrl}#t=${startSec}`;
+    const trailerSrc = `${streamUrl}#t=${startSec}`;
 
     btnTrailer.classList.remove('hidden');
 
     const fadeToVideo = () => {
-      if (this.isTrailerHidden) return;
+      if (this.isTrailerHidden || window.scrollY > 220) return;
       videoEl.classList.remove('opacity-0');
       videoEl.classList.add('opacity-100');
       bgImg.classList.remove('opacity-100');
@@ -301,6 +302,11 @@ class DetailView {
     };
 
     const startVideo = () => {
+      if (this.isTrailerHidden || window.scrollY > 220) return;
+      if (!videoEl.dataset.loadedSrc) {
+        videoEl.src = trailerSrc;
+        videoEl.dataset.loadedSrc = '1';
+      }
       videoEl.onplaying = fadeToVideo;
       videoEl.play()
         .then(() => {
@@ -321,8 +327,34 @@ class DetailView {
       txtTrailer.innerText = "Play Preview";
     };
 
-    // Start muted preview automatically with smooth crossfade
-    startVideo();
+    // Delay muted preview by 1.5s so initial page open & D-pad navigation are instantaneous
+    this.trailerTimer = setTimeout(() => {
+      if (!this.isTrailerHidden && window.scrollY <= 220) startVideo();
+    }, 1500);
+
+    // Pause background video when scrolled down to Episodes/Related to free TV hardware decoder
+    let scrollTick = false;
+    window.addEventListener('scroll', () => {
+      if (scrollTick) return;
+      scrollTick = true;
+      requestAnimationFrame(() => {
+        scrollTick = false;
+        if (this.isTrailerHidden) return;
+        if (window.scrollY > 220) {
+          if (!videoEl.paused) videoEl.pause();
+        } else if (videoEl.dataset.loadedSrc && videoEl.paused) {
+          videoEl.play().catch(() => {});
+        }
+      });
+    }, { passive: true });
+
+    // Release hardware decoder when leaving detail page
+    window.addEventListener('pagehide', () => {
+      if (this.trailerTimer) clearTimeout(this.trailerTimer);
+      videoEl.pause();
+      videoEl.removeAttribute('src');
+      videoEl.load();
+    });
 
     btnTrailer.onclick = () => {
       this.isTrailerHidden = !this.isTrailerHidden;
@@ -409,6 +441,7 @@ class DetailView {
       tab.innerText = `Season ${s}`;
       tab.onclick = () => {
         this.selectedSeason = s;
+        this.selectedEpisodePage = 0;
         seasonTabs.querySelectorAll('.season-tab').forEach(t => {
           t.className = 'season-tab focusable px-5 py-2 rounded-full text-xs font-semibold transition-all shrink-0 apple-glass text-white/85 hover:text-white';
         });
@@ -420,20 +453,55 @@ class DetailView {
     });
   }
 
+  renderEpisodeRangePills(totalCount, pageSize, seasonNum, isOnline) {
+    const rangeContainer = document.getElementById('episode-range-container');
+    if (!rangeContainer) return;
+    rangeContainer.innerHTML = '';
+
+    const totalPages = Math.ceil(totalCount / pageSize);
+    if (totalPages <= 1) {
+      rangeContainer.classList.add('hidden');
+      return;
+    }
+
+    rangeContainer.classList.remove('hidden');
+    for (let p = 0; p < totalPages; p++) {
+      const startNum = p * pageSize + 1;
+      const endNum = Math.min(totalCount, (p + 1) * pageSize);
+      const pill = document.createElement('button');
+      const active = p === (this.selectedEpisodePage || 0);
+      pill.className = `focusable px-4 py-1.5 rounded-full text-[11px] font-semibold shrink-0 transition-all ${
+        active ? 'bg-white text-black shadow' : 'apple-glass text-white/80 hover:text-white'
+      }`;
+      pill.innerText = `Ep ${startNum}–${endNum}`;
+      pill.onclick = () => {
+        this.selectedEpisodePage = p;
+        this.renderEpisodesForSeason(seasonNum, isOnline);
+        window.nav.scan();
+      };
+      rangeContainer.appendChild(pill);
+    }
+  }
+
   renderEpisodesForSeason(seasonNum, isOnline) {
     const epContainer = document.getElementById('episodes-container');
     epContainer.innerHTML = '';
+    const PAGE_SIZE = 16;
+    const page = this.selectedEpisodePage || 0;
 
     if (isOnline) {
       const imdb = this.mediaItem.omdb_id || this.imdbId;
-      const episodes = this.tvmazeEpisodes
+      const allEpisodes = this.tvmazeEpisodes
         .filter(e => e.season === seasonNum)
         .sort((a, b) => (a.number || 0) - (b.number || 0));
+
+      this.renderEpisodeRangePills(allEpisodes.length, PAGE_SIZE, seasonNum, true);
+      const episodes = allEpisodes.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
       episodes.forEach(ep => {
         const card = document.createElement('a');
         card.href = `player.html?imdb=${encodeURIComponent(imdb)}&type=show&s=${ep.season}&e=${ep.number}&title=${encodeURIComponent(ep.name || this.mediaItem.title)}`;
-        card.className = "focusable group shrink-0 w-72 sm:w-80 flex flex-col rounded-2xl apple-card overflow-hidden transition-all duration-200";
+        card.className = "focusable group flex flex-col rounded-2xl apple-card overflow-hidden transition-all duration-200";
 
         const thumbSrc = ep.image?.original || ep.image?.medium || (this.mediaItem.backdrop ? window.API.resolveUrl(this.mediaItem.backdrop) : '');
         const cleanSummary = ep.summary ? ep.summary.replace(/<[^>]*>?/gm, '') : 'Stream this episode online.';
@@ -464,13 +532,15 @@ class DetailView {
       return;
     }
 
-    // Local Episodes
-    const episodes = this.seriesEpisodes.filter(e => (e.season || 1) === seasonNum);
+    // Local Episodes (paginated in slices of 16 for 100+ episode seasons)
+    const allEpisodes = this.seriesEpisodes.filter(e => (e.season || 1) === seasonNum);
+    this.renderEpisodeRangePills(allEpisodes.length, PAGE_SIZE, seasonNum, false);
+    const episodes = allEpisodes.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
     episodes.forEach(ep => {
       const card = document.createElement('a');
       card.href = `player.html?id=${ep.id}&title=${encodeURIComponent(ep.filename || ep.title)}`;
-      card.className = "focusable group shrink-0 w-72 sm:w-80 flex flex-col rounded-2xl apple-card overflow-hidden transition-all duration-200";
+      card.className = "focusable group flex flex-col rounded-2xl apple-card overflow-hidden transition-all duration-200";
       if (ep.available) {
         card.dataset.previewMediaId = ep.id;
         card.dataset.previewRuntime = ep.runtime || '';
@@ -535,7 +605,7 @@ class DetailView {
           .then(data => {
             if (data && data.thumbnail) {
               const imgEl = document.getElementById(`ep-thumb-${ep.id}`);
-              if (imgEl) imgEl.src = window.API.resolveUrl(data.thumbnail);
+              if (imgEl) imgEl.src = window.API.resolveThumbUrl(data.thumbnail, 420);
             }
           })
           .catch(() => {});
@@ -571,6 +641,10 @@ class DetailView {
 
     // 500ms delay (matches HoverPreview.tsx) so fast D-pad swipes don't spam streams
     this.previewTimer = setTimeout(() => {
+      // Pause background trailer so TV only runs one hardware video decoder at a time
+      const bgTrailer = document.getElementById('detail-trailer-video');
+      if (bgTrailer && !bgTrailer.paused) bgTrailer.pause();
+
       const video = document.getElementById(`ep-preview-${mediaId}`);
       if (!video) return;
 
@@ -598,7 +672,7 @@ class DetailView {
         });
 
       this.activePreview = video;
-    }, 500);
+    }, 900);
   }
 
   stopActiveEpisodePreview() {
@@ -613,6 +687,9 @@ class DetailView {
         video._timeUpdateHandler = null;
       }
       video.pause();
+      video.removeAttribute('src');
+      video.dataset.loadedSrc = '';
+      video.load();
       video.classList.remove('opacity-100');
       video.classList.add('opacity-0');
       video.classList.add('hidden');

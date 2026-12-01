@@ -68,18 +68,24 @@ class SpatialNav {
         }
       }
 
-      // Auto-scroll target into view
-      if (target.closest('#hero-stage') || target.id === 'detail-btn-back' || target.id === 'input-server-ip') {
-        // When focusing hero buttons, top back button, or top settings input, scroll window completely to the top (0, 0)
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+      // Auto-scroll target into view (instant on webOS TV to avoid smooth-scroll frame drops)
+      const sb = /Web0S|NetCast/i.test(navigator.userAgent) ? 'auto' : 'smooth';
+      if (
+        target.closest('#hero-stage') ||
+        target.id === 'detail-btn-back' ||
+        target.id === 'detail-btn-play' ||
+        target.id === 'detail-btn-fav' ||
+        target.id === 'detail-btn-trailer' ||
+        target.id === 'input-server-ip'
+      ) {
+        window.scrollTo({ top: 0, behavior: sb });
       } else if (target.closest('#episodes-container') || target.closest('#movie-related-container')) {
-        // Horizontally center the focused rail card and scroll page all the way to the bottom
-        target.scrollIntoView({ behavior: 'smooth', block: 'end', inline: 'center' });
-        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+        target.scrollIntoView({ behavior: sb, block: 'end', inline: 'center' });
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: sb });
       } else if (target.classList.contains('media-card')) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+        target.scrollIntoView({ behavior: sb, block: 'center', inline: 'center' });
       } else if (!target.closest('#sidebar-nav')) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+        target.scrollIntoView({ behavior: sb, block: 'nearest', inline: 'center' });
       }
     }
   }
@@ -96,7 +102,17 @@ class SpatialNav {
       return;
     }
 
-    const curRect = current.getBoundingClientRect();
+    const rectMap = new Map();
+    const getRect = (el) => {
+      let r = rectMap.get(el);
+      if (!r) {
+        r = el.getBoundingClientRect();
+        rectMap.set(el, r);
+      }
+      return r;
+    };
+
+    const curRect = getRect(current);
     const curCenter = {
       x: curRect.left + curRect.width / 2,
       y: curRect.top + curRect.height / 2
@@ -106,6 +122,22 @@ class SpatialNav {
     if (direction === 'up' || direction === 'down') {
       const isDown = direction === 'down';
       const isCurrentInSidebar = current.closest('#sidebar-nav') !== null;
+
+      // Season/Range pills sit on the right side of the header; pressing Down should land on the 1st episode card
+      if (isDown && (current.classList.contains('season-tab') || current.closest('#episode-range-container'))) {
+        const rangePill = current.classList.contains('season-tab')
+          ? document.querySelector('#episode-range-container .focusable')
+          : null;
+        const firstEp = document.querySelector('#episodes-container .focusable');
+        const targetEl = rangePill || firstEp;
+        if (targetEl) {
+          const idx = this.elements.indexOf(targetEl);
+          if (idx !== -1) {
+            this.focus(idx);
+            return;
+          }
+        }
+      }
       
       // 1. Gather candidates strictly in the SAME container zone (Sidebar stays in Sidebar; Content stays in Content)
       const candidates = this.elements.filter(el => {
@@ -113,7 +145,7 @@ class SpatialNav {
         const elInSidebar = el.closest('#sidebar-nav') !== null;
         if (isCurrentInSidebar !== elInSidebar) return false; // Prevent jumping between sidebar and content on Up/Down
 
-        const r = el.getBoundingClientRect();
+        const r = getRect(el);
         const rCenterY = r.top + r.height / 2;
         return isDown ? (rCenterY > curCenter.y + 10) : (rCenterY < curCenter.y - 10);
       });
@@ -123,7 +155,7 @@ class SpatialNav {
       // 2. Find the closest vertical row level (min dy)
       let minRowDy = Infinity;
       candidates.forEach(el => {
-        const r = el.getBoundingClientRect();
+        const r = getRect(el);
         const dy = Math.abs((r.top + r.height / 2) - curCenter.y);
         if (dy < minRowDy) minRowDy = dy;
       });
@@ -131,7 +163,7 @@ class SpatialNav {
       // 3. Filter candidates belonging to that next immediate row (tight band so stacked menu items don't merge)
       const rowTolerance = current.closest('#player-track-menu, #fb-list') ? 16 : 36;
       const rowCandidates = candidates.filter(el => {
-        const r = el.getBoundingClientRect();
+        const r = getRect(el);
         const dy = Math.abs((r.top + r.height / 2) - curCenter.y);
         return Math.abs(dy - minRowDy) < rowTolerance;
       });
@@ -140,7 +172,7 @@ class SpatialNav {
       let bestEl = null;
       let bestScore = Infinity;
       rowCandidates.forEach(el => {
-        const r = el.getBoundingClientRect();
+        const r = getRect(el);
         const elCenterX = r.left + r.width / 2;
         const dx = Math.abs(elCenterX - curCenter.x);
         const dy = Math.abs((r.top + r.height / 2) - curCenter.y);

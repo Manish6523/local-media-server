@@ -5,7 +5,7 @@
   <title>VidLock — Media Details</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   
-  <script src="vendor/tailwindcss.js"></script>
+  <link rel="stylesheet" href="vendor/tailwind.min.css">
   <script src="vendor/lucide.min.js"></script>
   <script src="vendor/gsap.min.js"></script>
   <link rel="stylesheet" href="styles.css">
@@ -54,9 +54,12 @@
       border: 1px solid rgba(255, 255, 255, 0.22);
     }
     .apple-card {
-      background: rgba(255, 255, 255, 0.07);
-      backdrop-filter: blur(24px) saturate(140%);
-      -webkit-backdrop-filter: blur(24px) saturate(140%);
+      background: rgba(16, 18, 24, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .season-tab.focused,
+    #episode-range-container .focusable.focused {
+      box-shadow: 0 0 0 2px #0b0c10, 0 0 0 4px #ffffff !important;
     }
   </style>
 </head>
@@ -64,8 +67,8 @@
 
   <!-- Fullscreen Luminous Backdrop & Auto-Trailer -->
   <div id="detail-backdrop-container" class="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#0b0c10]">
-    <img id="detail-bg-img" src="" alt="" class="hero-bg-image absolute inset-0 w-full h-full object-cover object-center opacity-100 brightness-110 scale-100 transition-opacity duration-700 ease-in-out">
-    <video id="detail-trailer-video" muted loop playsinline class="absolute inset-0 w-full h-full object-cover opacity-0 brightness-110 pointer-events-none transition-opacity duration-700 ease-in-out"></video>
+    <img id="detail-bg-img" src="" alt="" class="hero-bg-image absolute inset-0 w-full h-full object-cover object-center opacity-100 transition-opacity duration-500 ease-in-out">
+    <video id="detail-trailer-video" muted loop playsinline class="absolute inset-0 w-full h-full object-cover opacity-0 pointer-events-none transition-opacity duration-500 ease-in-out"></video>
     <!-- Soft Apple TV+ directional scrims so the artwork remains bright & vivid -->
     <div class="absolute inset-0 apple-scrim-left"></div>
     <div class="absolute inset-0 apple-scrim-bottom"></div>
@@ -215,8 +218,11 @@
         </div>
       </div>
 
-      <!-- Horizontal Apple TV+ Episode Rail -->
-      <div id="episodes-container" class="flex gap-5 overflow-x-auto no-scrollbar py-6 px-6 -mx-6">
+      <!-- Episode Range Pagination Pills (shown when season has > 16 episodes) -->
+      <div id="episode-range-container" class="hidden flex items-center gap-2 overflow-x-auto no-scrollbar pb-4 px-1"></div>
+
+      <!-- Responsive Apple TV+ Episode Grid (max 16 per page) -->
+      <div id="episodes-container" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 py-4 px-2 -mx-2">
         <!-- Dynamically rendered episode cards -->
       </div>
     </section>

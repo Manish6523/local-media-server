@@ -138,7 +138,7 @@ class CatalogView {
       }`;
 
       const imgPath = isShow ? (item.backdrop || item.poster) : (item.poster || item.backdrop);
-      const imgSrc = imgPath ? window.API.resolveUrl(imgPath) : '';
+      const imgSrc = imgPath ? window.API.resolveThumbUrl(imgPath, isShow ? 520 : 340) : '';
       const rawRating = item.rating ? String(item.rating).split('/')[0].trim() : '';
       const ratingNum = rawRating && !isNaN(parseFloat(rawRating)) ? parseFloat(rawRating).toFixed(1) : '';
 
@@ -191,7 +191,8 @@ class CatalogView {
       spotMeta.innerText = parts.join('  ·  ');
     }
 
-    const src = item.backdrop ? window.API.resolveUrl(item.backdrop) : (item.poster ? window.API.resolveUrl(item.poster) : '');
+    const rawBg = item.backdrop || item.poster;
+    const src = rawBg ? window.API.resolveThumbUrl(rawBg, 960) : '';
     if (!src || src === this.currentBgSrc) return;
 
     if (this.bgTimer) clearTimeout(this.bgTimer);
@@ -213,20 +214,19 @@ class CatalogView {
         curImg.style.zIndex = '1';
 
         requestAnimationFrame(() => {
-          nextImg.classList.remove('opacity-0', 'scale-105');
-          nextImg.classList.add('opacity-90', 'scale-100');
-          curImg.classList.remove('opacity-90', 'scale-100');
-          curImg.classList.add('opacity-0', 'scale-105');
+          nextImg.classList.remove('opacity-0');
+          nextImg.classList.add('opacity-90');
+          curImg.classList.remove('opacity-90');
+          curImg.classList.add('opacity-0');
         });
       };
 
-      // Reset nextImg to hidden/scaled before loading new src
-      nextImg.classList.remove('opacity-90', 'scale-100');
-      nextImg.classList.add('opacity-0', 'scale-105');
+      nextImg.classList.remove('opacity-90');
+      nextImg.classList.add('opacity-0');
       nextImg.onload = reveal;
       nextImg.src = src;
       if (nextImg.complete) reveal();
-    }, 80);
+    }, 200);
   }
 }
 
