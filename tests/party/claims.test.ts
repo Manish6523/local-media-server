@@ -219,9 +219,69 @@ describe('claims on a seat', { concurrency: 8 }, () => {
     assert.equal((await d.ask('party:leave', { code, token: g.token })).ok, true);
     await g.receive('party:replaced');
     assert.equal((await g.ask('party:chat', { text: 'x' })).error, 'noSeat');
-    await d.join(code, 'Dee'); // seated, it leaves its own seat, whatever else it says
-    assert.equal((await d.ask('party:leave', { code, token: host.token })).ok, true);
-    assert.deepEqual(host.members().map((m) => m.name), ['Host']);
+  });
+
+  on('a socket seated elsewhere leaves the seat it names, and keeps its own', async (s) => {
+    const { host, guest, code } = await party(s);
+    guest.socket.disconnect();
+    const c = await s.client();
+    await c.create();
+    for (const p of [{ code }, { token: guest.token }, { code, token: 5 }]) assert.equal((await c.ask('party:leave', p)).error, 'invalid');
+    assert.equal((await c.ask('party:leave', { code, token: 'nonsense' })).ok, true);
+    assert.equal((await c.ask('party:leave', { code, token: guest.token })).ok, true);
+    await host.until(() => host.members().length === 1);
+    assert.equal((await c.ask('party:chat', { text: 'x' })).ok, true, 'still seated');
+    assert.equal((await c.ask('party:leave', { code: c.code, token: c.token })).ok, true, 'its own by name');
+    assert.equal((await c.ask('party:chat', { text: 'x' })).error, 'noSeat');
+    assert.equal(c.got('party:replaced').length, 0, 'it knows');
+  });
+
+  on('a seat in the same party named by a seated socket', async (s) => {
+    const { host, guest, code } = await party(s);
+    const late = await s.client();
+    await late.join(code, 'Late');
+    assert.equal((await guest.ask('party:leave', { code, token: late.token })).error, 'stale', 'held by a newer connection');
+    assert.equal(host.members().length, 3);
+    assert.equal((await late.ask('party:leave', { code, token: guest.token })).ok, true);
+    await guest.receive('party:replaced');
+    assert.deepEqual(host.members().map((m) => m.name), ['Host', 'Late']);
+    assert.equal((await late.ask('party:chat', { text: 'x' })).ok, true);
+  });
+
+  on('a leave by name does not cancel a knock at another door, and a refused one cancels nothing', async (s) => {
+    const { host, guest, code } = await party(s, { started: true });
+    const other1 = await party(s, { guests: 0 });
+    const c = await s.client();
+    assert.equal((await c.join(code, 'Ann')).error, 'pending');
+    const newer = await s.client();
+    await newer.join(other1.code, 'Newer');
+    assert.equal((await c.ask('party:leave', { code: other1.code, token: newer.token })).error, 'stale');
+    assert.equal((await c.ask('party:leave', { code })).error, 'invalid');
+    assert.equal((await c.ask('party:leave', { code: other1.code, token: 'nonsense' })).ok, true);
+    assert.equal((await c.ask('party:leave', { code: other1.code, token: other1.host.token })).ok, true);
+    await sleep(50);
+    assert.equal(host.got('party:joinCancelled').length, 0);
+    assert.equal((await c.ask('party:leave', { code, token: guest.token })).ok, true, 'the party it knocks at');
+    await host.receive('party:joinCancelled');
+  });
+
+  on('a guest let go from a full lobby gets a new seat by joining again; not if it had used its seat', async (s) => {
+    const { host, code, guests } = await party(s, { guests: 17 });
+    const seats: Client[] = [];
+    for (const [i, name] of ['Ann', 'Bob'].entries()) {
+      const c = await s.client();
+      assert.equal((await c.join(code, name, other(i))).ok, true);
+      seats.push(c);
+    }
+    await seats[1].ask('party:chat', { text: 'x' });
+    for (const c of [...seats, guests[0], guests[1]]) { c.socket.disconnect(); await host.until(() => !host.members().some((m) => m.id === c.memberId && m.socketId !== null)); }
+    for (const name of ['C', 'D']) assert.equal((await (await s.client()).join(code, name)).ok, true);
+    const names = () => host.members().map((m) => m.name);
+    await host.until(() => names().includes('D'));
+    assert.ok(!names().includes('Ann') && !names().includes('Bob'));
+    const again = await (await s.client()).join(code, 'Ann', other(0));
+    assert.deepEqual([again.ok, again.memberId !== seats[0].memberId], [true, true]);
+    assert.equal((await (await s.client()).join(code, 'Bob', other(1))).error, 'stale');
   });
 
   // ---- faults while seating
@@ -273,7 +333,7 @@ describe('claims on a seat', { concurrency: 8 }, () => {
     assert.equal((await d.create()).ok, true);
   });
 
-  on('full: the oldest lobby that nobody is connected to makes room, and no other', async (s) => {
+  on('full: the lobby empty longest makes room, not one left less than 5 s ago, and no other', async (s) => {
     const all: Client[] = [];
     for (let i = 0; i < 50; i++) {
       if (i % 3 === 0) await s.skip(30_000, 0);
@@ -286,13 +346,14 @@ describe('claims on a seat', { concurrency: 8 }, () => {
     const c = await s.client();
     assert.equal((await c.create()).error, 'full', 'everyone is there');
     all[0].socket.disconnect(); // started
-    for (const i of [7, 5, 9, 11]) all[i].socket.disconnect();
-    await sleep(100);
-    await s.skip(5000);
+    for (const i of [7, 5, 9, 11]) { all[i].socket.disconnect(); await sleep(30); await s.skip(100, 0); }
+    await s.skip(3500);
+    assert.equal((await c.create()).error, 'full', 'they may come back');
+    await s.skip(1500);
     const has = () => [0, 5, 7, 9, 11].map((i) => s.party.rooms.has(all[i].code));
     assert.equal((await c.create()).ok, true);
     assert.equal(s.party.rooms.size, 50);
-    assert.deepEqual(has(), [true, false, true, true, true]);
+    assert.deepEqual(has(), [true, true, false, true, true], '7 was left first');
     for (let i = 0; i < 2; i++) assert.equal((await (await s.client()).create()).ok, true);
     assert.equal((await (await s.client()).create()).error, 'busy', 'and what is refused evicts nobody');
     assert.deepEqual(has(), [true, false, false, false, true]);

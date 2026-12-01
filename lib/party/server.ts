@@ -6,7 +6,7 @@ import { stat } from 'fs/promises';
 import { performance } from 'perf_hooks';
 import type { Server, Socket } from 'socket.io';
 import { Claims, type Claim } from './claims';
-import { Durations } from './durations';
+import { Durations, MEASURE_LIMIT } from './durations';
 import { Knocks, type Knock } from './knocks';
 import { Limit } from './limits';
 import { PROTOCOL, type Command, type PublicMember, type Report } from './protocol';
@@ -42,6 +42,8 @@ interface Entry {
   tokens: Map<string, string>;
   /** Seats without a connection by member id, the longest away first. */
   away: Map<string, Seat>;
+  /** When the last connected member went, null while somebody is connected. */
+  emptySince: number | null;
   /** The last host there was. */
   hostId: string | null;
   /** The last change of title that was accepted, and who made it. */
@@ -52,6 +54,8 @@ const TICK = 250;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 6;
 const ROOMS_MAX = 50;
+/** A drop or a refresh is over within this. */
+const RETURN_TIME = 5000;
 const MEMBERS_MAX = 20;
 const KNOCKS_MAX = 20;
 const KNOCK_LIMIT = 30_000;
@@ -147,7 +151,7 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
   function open(mediaId: number, startPosition: number): Entry {
     const code = freeCode();
     const e = {
-      code, timer: null, messages: [], messageIds: 0, toNewcomer: [], tokens: new Map(), away: new Map(), hostId: null, lastMedia: '',
+      code, timer: null, messages: [], messageIds: 0, toNewcomer: [], tokens: new Map(), away: new Map(), emptySince: null, hostId: null, lastMedia: '',
     } as unknown as Entry;
     e.room = new PartyRoom(code, mediaId, startPosition, {
       now,
@@ -184,10 +188,13 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
     return code;
   }
 
-  /** Whether another room may be opened. The oldest lobby that nobody is connected to gives way. */
+  /** Whether another room may be opened. The lobby that has been empty longest gives way, unless somebody may be coming back. */
   function roomForRoom(): boolean {
     if (entries.size < ROOMS_MAX) return true;
-    const idle = [...entries.values()].find((e) => e.room.status === 'waiting' && members(e).every((m) => m.socketId === null));
+    const emptyFor = (e: Entry) => (e.emptySince === null ? -Infinity : now() - e.emptySince);
+    const [idle] = [...entries.values()]
+      .filter((e) => e.room.status === 'waiting' && emptyFor(e) >= RETURN_TIME)
+      .sort((a, b) => emptyFor(b) - emptyFor(a));
     if (idle) remove(idle);
     return idle !== undefined;
   }
@@ -213,7 +220,11 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
       return;
     }
     tell(e, to, `party:${event}`, event === 'ended' ? { code: e.code, ...(data as object) } : data);
-    if (event === 'members') noteHost(e, data as PublicMember[]);
+    if (event === 'members') {
+      const list = data as PublicMember[];
+      e.emptySince = list.some((m) => m.socketId !== null) ? null : e.emptySince ?? now();
+      noteHost(e, list);
+    }
   }
 
   function tell(e: Entry, to: string | 'all', event: string, data: unknown): void {
@@ -261,7 +272,7 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
     if (list.length < MEMBERS_MAX) return true;
     if (e.room.status !== 'waiting') return false;
     const gone = [...e.away.values()].find((s) => list.some((m) => m.id === s.memberId && m.socketId === null && !m.isHost));
-    if (gone) giveUp(gone);
+    if (gone) vacate(gone); // without it having been used: a request for it sent again is for a new one
     return gone !== undefined;
   }
 
@@ -344,6 +355,10 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
 
   function giveUp(s: Seat): void {
     confirm(s);
+    vacate(s);
+  }
+
+  function vacate(s: Seat): void {
     const e = entries.get(s.code);
     if (!e) return;
     e.tokens.delete(s.token);
@@ -564,10 +579,10 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
     },
 
     'party:leave': (socket, { code, token }) => {
-      const byToken = !seats.has(socket.id) && (code !== undefined || token !== undefined);
-      if (byToken && (!isCode(code) || typeof token !== 'string')) return no('invalid');
+      if (code !== undefined || token !== undefined) {
+        return isCode(code) && typeof token === 'string' ? leaveByToken(socket, code, token) : no('invalid');
+      }
       cancelKnock(socket.id);
-      if (byToken) return leaveByToken(socket, code as string, token as string);
       leave(socket.id);
       return { ok: true };
     },
@@ -602,17 +617,19 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
     return ack.ok || ack.error === 'stale' ? ack : null; // else there is no such seat any more
   }
 
-  /** For somebody who left while the connection was gone. */
+  /** One seat and nothing else, for somebody who left while the connection was gone, or holds another seat by now. */
   function leaveByToken(socket: Socket, code: string, token: string): Ack {
     const e = find(code);
-    const memberId = e?.tokens.get(token);
-    if (!e || memberId === undefined) return { ok: true };
+    if (!e) return { ok: true };
+    const memberId = e.tokens.get(token);
     if (isStale(socket, e, memberId)) return no('stale');
+    if (knocks.ofSocket(socket.id)?.code === e.code) cancelKnock(socket.id);
+    if (memberId === undefined) return { ok: true };
     const holder = members(e).find((m) => m.id === memberId)?.socketId;
     claims.spend(token);
     if (holder) seats.delete(holder);
     giveUp({ code: e.code, memberId, token, claim: null });
-    if (holder) io.to(holder).emit('party:replaced', { code: e.code });
+    if (holder && holder !== socket.id) io.to(holder).emit('party:replaced', { code: e.code });
     return { ok: true };
   }
 
@@ -749,15 +766,6 @@ function wholeMonotonic(clock: () => number): () => number {
 
 // ---- measuring films
 
-const PROBE_LIMIT = 30_000;
-
-/** A disk that is not there any more may never answer. */
-function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('too slow')), ms); });
-  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
-}
-
 /** Durations of titles as ffprobe measures them. `close` stops what is still being measured. */
 export function probedDurations(o: { ffprobe: string; fileOf(mediaId: number): string | null }): { durationOf(mediaId: number, room?: string): number; close(): void } {
   const running = new Set<ChildProcess>();
@@ -765,14 +773,14 @@ export function probedDurations(o: { ffprobe: string; fileOf(mediaId: number): s
   const probe = (file: string) => new Promise<number>((resolve, reject) => {
     if (closed) throw new Error('closed');
     const args = ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', '-i', file];
-    const child = execFile(o.ffprobe, args, { timeout: PROBE_LIMIT, killSignal: 'SIGKILL', windowsHide: true }, (error, out) => {
+    const child = execFile(o.ffprobe, args, { timeout: MEASURE_LIMIT, killSignal: 'SIGKILL', windowsHide: true }, (error, out) => {
       running.delete(child);
       if (error) reject(error);
       else resolve(parseFloat(out));
     });
     running.add(child);
   });
-  const durations = new Durations({ now: wholeMonotonic(serverClock()), fileOf: o.fileOf, stat: (file) => inTime(stat(file), PROBE_LIMIT), probe });
+  const durations = new Durations({ now: wholeMonotonic(serverClock()), fileOf: o.fileOf, stat, probe });
   return {
     durationOf: (mediaId, room) => durations.get(mediaId, room),
     close() {

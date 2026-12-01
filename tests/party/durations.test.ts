@@ -125,6 +125,7 @@ function slow() {
   const d = new Durations({
     now: () => now,
     fileOf: (id) => `f${id}`,
+    limit: 1000,
     stat: async () => ({ size: 1, mtimeMs: 1 }),
     probe: (file) => new Promise((r) => {
       running.push(file); probed.push(file);
@@ -191,6 +192,25 @@ test('one that fails frees its place', async () => {
   for (let id = 0; id < 6; id++) d.get(id, `r${id}`);
   for (let i = 0; i < 20; i++) await settled();
   assert.deepEqual(asked, [0, 1, 2, 3, 4, 5]);
+});
+
+test('a probe or stat that never answers frees its place after the limit, also the other place for the same file', { timeout: 5000 }, async () => {
+  for (const dead of ['probe', 'stat']) {
+    const asked: string[] = [];
+    const never = () => new Promise<never>(() => {});
+    const d = new Durations({
+      now: () => 0, limit: 30,
+      fileOf: (id) => (id < 3 ? 'dead' : `f${id}`),
+      stat: (f) => (dead === 'stat' && f === 'dead' ? never() : Promise.resolve({ size: 1, mtimeMs: 1 })),
+      probe: (f) => { asked.push(f); return f === 'dead' ? never() : Promise.resolve(60); },
+    });
+    for (const id of [1, 2, 3]) d.get(id, `r${id}`);
+    await settled();
+    assert.equal(d.get(3, 'r3'), 0);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(d.get(3, 'r3'), 60, dead);
+    assert.ok(asked.filter((f) => f === 'dead').length <= 1, 'one probe for the file');
+  }
 });
 
 test('a limit: so many in any window, per key, and what is refused does not count', () => {

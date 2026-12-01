@@ -6,10 +6,13 @@ export interface DurationDeps {
   fileOf(mediaId: number): string | null;
   stat(file: string): Promise<{ size: number; mtimeMs: number }>;
   probe(file: string): Promise<number>;
+  /** ms that `stat` and `probe` each may take. */
+  limit?: number;
 }
 
 interface Title { seconds: number; usedAt: number; retries: number; retryAt: number | null }
 
+export const MEASURE_LIMIT = 30_000;
 const RETRY_AFTER = 5000;
 /** Rooms ask several times a second. After a pause this long somebody new asks, so the file is looked at again. */
 const IDLE = 10_000;
@@ -79,7 +82,7 @@ export class Durations {
     try {
       const file = this.deps.fileOf(mediaId);
       if (file === null) throw new Error('unknown title');
-      const { size, mtimeMs } = await this.deps.stat(file);
+      const { size, mtimeMs } = await this.inTime(this.deps.stat(file));
       t.seconds = await this.measured(`${file}\0${size}\0${mtimeMs}`, file);
     } catch {
       if (t.retries-- > 0) t.retryAt = this.deps.now() + RETRY_AFTER;
@@ -89,7 +92,7 @@ export class Durations {
   private measured(key: string, file: string): Promise<number> {
     const known = this.files.get(key);
     if (known) return known;
-    const probing = this.deps.probe(file).then((s) => {
+    const probing = this.inTime(this.deps.probe(file)).then((s) => {
       if (!Number.isFinite(s) || s <= 0) throw new Error('no duration');
       return s;
     });
@@ -97,5 +100,14 @@ export class Durations {
     this.files.set(key, probing);
     probing.catch(() => this.files.delete(key)); // a failure is not kept
     return probing;
+  }
+
+  /** A disk that is not there any more may never answer, and a process reading from it may not even die. */
+  private inTime<T>(work: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout>;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('too slow')), this.deps.limit ?? MEASURE_LIMIT);
+    });
+    return Promise.race([work, limit]).finally(() => clearTimeout(timer));
   }
 }
