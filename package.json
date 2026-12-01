@@ -8,6 +8,12 @@
   },
   "main": "electron/main.js",
   "scripts": {
+    "clean:party": "node -e \"const f=require('node:fs');try{for(const n of f.readdirSync('lib/party'))if(n.endsWith('.js'))f.rmSync('lib/party/'+n)}catch{}\"",
+    "predev": "npm run clean:party",
+    "prebuild": "npm run clean:party",
+    "prestart": "npm run clean:party",
+    "test:party": "tsx --test tests/party/*.test.ts",
+    "test:party:rig": "node --test --test-concurrency=1 tests/party/rig/*.test.mjs",
     "dev": "tsx server.ts",
     "clean:next": "node -e \"require('node:fs').rmSync('.next',{recursive:true,force:true})\"",
     "build": "next build --webpack",
