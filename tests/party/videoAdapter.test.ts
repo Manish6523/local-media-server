@@ -24,6 +24,7 @@ class FakeVideo extends EventTarget {
   webkitVideoDecodedByteCount: number | undefined = 1000;
   listening = 0;
   plays = 0;
+  loadCalls = 0;
   time = 0;
   readonly seeks: number[] = [];
   get currentTime() { return this.time; }
@@ -38,6 +39,8 @@ class FakeVideo extends EventTarget {
   getAttribute(n: string) { return this.attrs[n] ?? null; }
   play(): Promise<void> | undefined { this.plays++; this.paused = false; return Promise.resolve(); }
   pause() { this.paused = true; }
+  /** The load algorithm: position and error are gone at once, the events follow. */
+  load() { this.loadCalls++; this.error = null; this.readyState = 0; this.time = 0; this.paused = true; this.ended = false; this.seeking = false; }
   override addEventListener(...a: Parameters<EventTarget['addEventListener']>) { this.listening++; super.addEventListener(...a); }
   override removeEventListener(...a: Parameters<EventTarget['removeEventListener']>) { this.listening--; super.removeEventListener(...a); }
   fire(...types: string[]) { for (const t of types) this.dispatchEvent(new Event(t)); }
@@ -372,8 +375,8 @@ test('ended: the element, or the last 0.05 s once it was reached', (t) => {
   assert.equal(adapter.ended(), false, 'without a length nothing is reached');
 });
 
-test('cannotPlay: errors 3 and 4 of this film', (t) => {
-  const { adapter, v } = setup(t);
+test('cannotPlay: error 3, and error 4 of a film that has not been seen here', (t) => {
+  const { adapter, v } = setup(t, (x) => { x.readyState = 0; });
   for (const [code, want] of [[1, false], [2, false], [3, true], [4, true]] as const) {
     v.error = { code };
     assert.equal(adapter.cannotPlay(), want, `${code}`);
@@ -608,4 +611,129 @@ test('no poll is left when the element goes while playing', (t) => {
     leave(adapter);
     assert.equal(live, 0);
   }
+});
+
+/** The film is there and playing, then the way to it is gone. */
+async function broken(t: import('node:test').TestContext, code: number) {
+  const x = setup(t);
+  await x.adapter.play();
+  x.run(1000, 1);
+  x.v.time = 42;
+  x.v.error = { code };
+  x.v.fire('error');
+  return x;
+}
+
+test('network errors: not loaded, not unplayable, and loaded again after 1, 2, 4, 8, 8, 8 s', async (t) => {
+  for (const code of [2, 4]) {
+    const { adapter, v, run, heard } = await broken(t, code);
+    assert.deepEqual([adapter.loaded(), adapter.cannotPlay(), adapter.failed()], [false, false, true], `error ${code}`);
+    let loads = 0;
+    for (const wait of [1000, 2000, 4000, 8000, 8000, 8000]) {
+      run(wait - 50);
+      assert.equal(v.loadCalls, loads, `${code}: not before ${wait}`);
+      run(50);
+      assert.equal(v.loadCalls, ++loads, `${code}: after ${wait}`);
+      assert.equal(v.attrs.src, '/api/stream?id=7');
+      v.fire('emptied');
+      assert.deepEqual([adapter.loaded(), adapter.seeking()], [false, true]);
+      v.error = { code: 4 }; // the server is still gone
+      v.fire('error');
+      assert.deepEqual([adapter.loaded(), adapter.cannotPlay()], [false, false]);
+    }
+    assert.ok(await heard() > 0);
+    run(8000);
+    v.readyState = 1;
+    v.fire('loadedmetadata');
+    assert.deepEqual([adapter.loaded(), v.time, v.seeking, adapter.failed()], [true, 42, true, false], 'back where it was');
+    v.seeking = false; v.readyState = 4;
+    v.fire('seeked', 'canplay');
+    v.error = { code: 2 };
+    v.fire('error');
+    run(1000);
+    assert.equal(v.loadCalls, loads + 2, 'the next time starts over');
+    t.mock.timers.reset();
+  }
+});
+
+test('a seek while it is gone is where it comes back', async (t) => {
+  const { adapter, v, run } = await broken(t, 2);
+  run(1000);
+  v.fire('emptied');
+  adapter.seek(70);
+  v.time = 0;
+  v.readyState = 1;
+  v.fire('loadedmetadata');
+  assert.equal(v.time, 70);
+});
+
+test('a film never seen here, a broken film and another film are not loaded again', (t) => {
+  const never = setup(t, (v) => { v.readyState = 0; });
+  never.v.error = { code: 4 };
+  never.v.fire('error');
+  never.run(20_000);
+  assert.deepEqual([never.adapter.cannotPlay(), never.v.loadCalls], [true, 0]);
+  t.mock.timers.reset();
+  const bad = setup(t);
+  bad.v.error = { code: 3 };
+  bad.v.fire('error');
+  bad.run(20_000);
+  assert.deepEqual([bad.adapter.cannotPlay(), bad.v.loadCalls], [true, 0]);
+  t.mock.timers.reset();
+  const other = setup(t);
+  other.v.error = { code: 2 };
+  other.v.fire('error');
+  other.v.attrs.src = '/api/stream?id=8';
+  other.v.error = { code: 4 };
+  other.v.readyState = 0;
+  other.v.fire('emptied', 'loadstart', 'error');
+  other.run(20_000);
+  assert.deepEqual([other.adapter.cannotPlay(), other.v.loadCalls], [true, 0]);
+});
+
+test('what was seen stays known when the element is another one', async (t) => {
+  const { adapter } = setup(t);
+  const v = new FakeVideo();
+  v.readyState = 0;
+  v.error = { code: 4 };
+  adapter.attach(as(v));
+  assert.equal(adapter.cannotPlay(), false);
+  t.mock.timers.tick(1000);
+  assert.equal(v.loadCalls, 1, 'an error from before it came counts');
+});
+
+test('nothing is loaded again after the element has gone', async (t) => {
+  for (const leave of [(a: VideoAdapter) => a.attach(null), (a: VideoAdapter) => a.dispose()]) {
+    const { adapter, v, run } = await broken(t, 2);
+    leave(adapter);
+    run(20_000);
+    assert.equal(v.loadCalls, 0);
+    t.mock.timers.reset();
+  }
+});
+
+test('outside: what somebody else did to the element, and nothing it was told here', async (t) => {
+  const { adapter, v } = setup(t);
+  const said: string[] = [];
+  const off = adapter.onOutside((what) => said.push(what));
+  await adapter.play(); v.fire('play');
+  adapter.pause(); v.fire('pause');
+  assert.deepEqual(said, []);
+  v.paused = false; v.fire('play');
+  assert.deepEqual(said, ['play']);
+  v.paused = true; v.fire('pause');
+  v.paused = false; v.fire('play');
+  v.paused = true; v.fire('pause');
+  assert.deepEqual(said, ['play', 'pause', 'play', 'pause']);
+  said.length = 0;
+  await adapter.play(); v.fire('pause'); // of before
+  v.fire('play');
+  adapter.pause(); await adapter.play(); v.fire('pause', 'play');
+  v.paused = true; v.ended = true; v.fire('pause'); // the end
+  v.ended = false; v.paused = false; v.error = { code: 2 }; v.paused = true; v.fire('pause'); // a failure
+  assert.deepEqual(said, []);
+  v.error = null;
+  off();
+  v.paused = false; v.fire('play'); v.paused = true; v.fire('pause');
+  assert.deepEqual(said, []);
 });

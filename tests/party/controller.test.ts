@@ -1196,6 +1196,28 @@ test('cannotPlay: reported, nothing asked of it', async () => {
   assert.equal(later.player.calls.length, 0);
 });
 
+test('a film that cannot be had at the moment is not loaded, also while a seek is under way, and that seek teaches nothing', async () => {
+  const w = await playing();
+  w.player.seekCost = 6000;
+  w.send({ playing: true, position: 2000 });
+  await w.checked(500);
+  assert.equal(w.controller.report().loaded, true);
+  let news = 0;
+  w.controller.onReportChange(() => { news++; });
+  Object.assign(w.player, { failed: () => true });
+  w.player.emit();
+  assert.equal(w.controller.report().loaded, false);
+  assert.equal(news, 1);
+  await w.checked(1000);
+  Object.assign(w.player, { failed: () => false });
+  await w.checked(8000);
+  w.player.seekCost = 0;
+  w.send({ playing: true, position: 3000 });
+  await w.advance(400);
+  const [seek] = w.seeks().slice(-1);
+  assert.ok(seek < 3002, `aimed ${seek}`);
+});
+
 test('a film reloaded while paused is placed again', async () => {
   const w = setup({ checks: true });
   w.send({ position: 40 });

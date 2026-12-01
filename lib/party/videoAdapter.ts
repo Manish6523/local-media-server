@@ -27,6 +27,8 @@ const HOLE = 0.3;
 /** Nothing loading and nothing new for this long (ms): it has all it wants. */
 const IDLE_FOR = 250;
 const IDLE = 1;
+/** How long after a failure the film is asked for again (ms); the last one over and over. */
+const RETRY_AFTER = [1000, 2000, 4000, 8000];
 /** Without any sound decoded after playing this long (s), there will be none. */
 const AUDIO_AFTER = 3;
 
@@ -65,6 +67,14 @@ export class VideoAdapter implements PlayerAdapter {
   private busyAt = 0;
   private loads = 0;
 
+  /** What has shown a picture here. If that cannot be opened any more, the way to it is gone, not the film. */
+  private readonly seen = new Set<string>();
+  private retries = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The last thing the element was told, here or by somebody else. */
+  private asked: 'play' | 'pause' | null = null;
+  private readonly outsiders = new Set<(what: 'play' | 'pause') => void>();
+
   constructor(o: VideoAdapterOptions) {
     this.canChangeRate = o.canChangeRate;
     this.now = o.now ?? (() => performance.now());
@@ -79,6 +89,7 @@ export class VideoAdapter implements PlayerAdapter {
     } else if (el) {
       this.letGo();
       this.element++;
+      this.asked = null;
       this.forget();
       this.busyAt = this.now();
       el.defaultPlaybackRate = el.playbackRate = 1; // loading goes back to the default
@@ -97,6 +108,7 @@ export class VideoAdapter implements PlayerAdapter {
     this.letGo();
     this.disposed = true;
     this.listeners.clear();
+    this.outsiders.clear();
   }
 
   /** The film has sound, so silence means the browser cannot decode it. */
@@ -125,7 +137,7 @@ export class VideoAdapter implements PlayerAdapter {
   }
 
   loaded(): boolean {
-    return this.el !== null && this.el.readyState >= 1 && this.el.duration !== Infinity;
+    return this.el !== null && this.el.readyState >= 1 && this.el.duration !== Infinity && !this.failed();
   }
 
   seeking(): boolean {
@@ -177,16 +189,25 @@ export class VideoAdapter implements PlayerAdapter {
     this.sample();
     const { el } = this;
     if (!el) return false;
-    if (el.error && (el.error.code === 3 || el.error.code === 4)) return true;
+    if (el.error && (el.error.code === 3 || el.error.code === 4) && !this.failed()) return true;
     // A browser counting no picture either does not count at all.
     return this.expectsAudio && this.played >= AUDIO_AFTER && el.webkitAudioDecodedByteCount === 0 && el.webkitVideoDecodedByteCount !== 0;
   }
 
+  /** The film cannot be had at the moment. It is asked for again by itself. */
+  failed(): boolean {
+    this.sample();
+    const code = this.el?.error?.code;
+    return code === 2 || (code === 4 && this.src !== null && this.seen.has(this.src));
+  }
+
   play(): Promise<void> {
+    this.asked = 'play';
     return this.el ? Promise.resolve(this.el.play()) : Promise.reject(Object.assign(new Error('no player'), { name: 'AbortError' }));
   }
 
   pause(): void {
+    this.asked = 'pause';
     this.el?.pause();
   }
 
@@ -219,6 +240,12 @@ export class VideoAdapter implements PlayerAdapter {
     return () => { this.listeners.delete(own); };
   }
 
+  /** Somebody else has started or stopped the element: the browser's own controls, or the system. */
+  onOutside(fn: (what: 'play' | 'pause') => void): () => void {
+    this.outsiders.add(fn);
+    return () => { this.outsiders.delete(fn); };
+  }
+
   // ---- the element
 
   private bind(el: Video): void {
@@ -228,11 +255,14 @@ export class VideoAdapter implements PlayerAdapter {
     this.sample();
     this.setPoll();
     this.waitForIdle();
+    this.retryLater();
   }
 
   private unbind(): void {
     const { el } = this;
     if (!el) return;
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     for (const type of NEWS) el.removeEventListener(type, this.onNews);
     el.removeEventListener('timeupdate', this.look);
     this.unmute();
@@ -269,6 +299,9 @@ export class VideoAdapter implements PlayerAdapter {
     if (e.type === 'seeking') this.reachedEnd = false;
     if (e.type === 'ended' && el?.ended) this.reachedEnd = true;
     if (e.type === 'waiting' && this.moved) this.waitingAt = this.position();
+    if (e.type === 'canplay') this.retries = 0;
+    if (e.type === 'error') this.retryLater();
+    if (e.type === 'play' || e.type === 'pause') this.noteOutside(e.type);
     this.setPoll();
     this.waitForIdle();
     this.schedule();
@@ -278,6 +311,26 @@ export class VideoAdapter implements PlayerAdapter {
   private readonly look = (): void => {
     if (this.summary() !== this.said) this.schedule();
   };
+
+  /** An event that the element's state does not bear out is of something that was undone since. */
+  private noteOutside(what: 'play' | 'pause'): void {
+    const { el } = this;
+    if (!el || el.paused !== (what === 'pause') || el.ended || el.error || this.asked === what) return;
+    this.asked = what;
+    for (const fn of [...this.outsiders]) fn(what);
+  }
+
+  private retryLater(): void {
+    if (this.retryTimer !== null || !this.failed()) return;
+    const wait = RETRY_AFTER[Math.min(this.retries++, RETRY_AFTER.length - 1)];
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.el || !this.failed()) return;
+      const at = this.wanted ?? this.el.currentTime;
+      this.el.load();
+      this.wanted = at;
+    }, wait);
+  }
 
   private setPoll(): void {
     const isOn = this.el !== null && !this.el.paused && !this.el.ended;
@@ -304,7 +357,10 @@ export class VideoAdapter implements PlayerAdapter {
 
   /** `same`: the same film loads again. */
   private forget(same = false): void {
-    if (!same) this.wanted = null;
+    if (!same) {
+      this.wanted = null;
+      this.retries = 0;
+    }
     this.reachedEnd = false;
     this.played = 0;
     this.moved = this.waitingAt = null;
@@ -318,6 +374,7 @@ export class VideoAdapter implements PlayerAdapter {
       this.src = src;
       this.forget();
     } else if (el.readyState === 0) this.forget(true);
+    if (src !== null && el.readyState >= 2 && !el.error) this.seen.add(src);
     if (el.seeking || el.networkState !== IDLE) this.busyAt = this.now();
     const position = el.currentTime;
     if (!el.seeking && (el.ended || (el.duration > 0 && position >= el.duration))) this.reachedEnd = true;

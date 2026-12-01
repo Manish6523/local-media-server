@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { Server } from 'socket.io';
 import { io as connect, type Socket } from 'socket.io-client';
 import { attachParty, type Ack, type ChatMessage } from '../../lib/party/server';
+import { attachVoice } from '../../lib/party/voice';
 import { MESSAGE_MAX, PING_INTERVAL, PING_TIMEOUT, PROTOCOL, type PublicMember, type Report, type Timeline } from '../../lib/party/protocol';
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -26,6 +27,7 @@ export async function startServer(o: { durationOf?(id: number, room: string): nu
     mediaExists: o.mediaExists ?? ((id) => id < 100),
     now: () => Date.now() + ahead,
   });
+  attachVoice(io, party);
   await new Promise<void>((r) => { http.listen(o.port ?? 0, '127.0.0.1', r); });
   const { port } = http.address() as AddressInfo;
   const clients: Client[] = [];

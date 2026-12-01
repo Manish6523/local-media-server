@@ -1555,8 +1555,6 @@ describe('party session', { concurrency: 8 }, () => {
       assert.equal(p.session.mustPause(), false);
       skip(3500);
       assert.equal(p.session.mustPause(), true);
-      const rev = p.states.length;
-      void rev;
       await p.until(() => !p.session.mustPause(), 3000); // a broadcast
       skip(1_200_000);
       assert.equal(p.session.mustPause(), true);
@@ -1565,7 +1563,8 @@ describe('party session', { concurrency: 8 }, () => {
       await sleep(5);
       skip(300);
       p.session.tick();
-      if (p.state.connection !== 'online') assert.equal(p.session.mustPause(), true, 'the coast does not start over');
+      assert.notEqual(p.state.connection, 'online');
+      assert.equal(p.session.mustPause(), true, 'the coast does not start over');
     });
   }
 

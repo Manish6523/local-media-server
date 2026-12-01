@@ -20,6 +20,8 @@ export interface PlayerAdapter {
   ended(): boolean;
   duration(): number;
   cannotPlay(): boolean;
+  /** The film cannot be had at the moment. */
+  failed?(): boolean;
   canChangeRate: boolean;
   play(): Promise<void>;
   pause(): void;
@@ -181,7 +183,7 @@ export class SyncController {
     const target = this.target();
     const isRight = !target || adapter.mediaId() === target.t.mediaId;
     // While it seeks it has the film, so the room waits for it, but nothing to play yet, so it does not start.
-    const isSeeking = this.seek !== null && adapter.mediaId() === this.media;
+    const isSeeking = this.seek !== null && adapter.mediaId() === this.media && !adapter.failed?.();
     return {
       rev: target?.t.rev ?? this.rev,
       mediaId: adapter.mediaId(),
@@ -554,7 +556,7 @@ export class SyncController {
       this.isBlocked = false;
       this.placed = null;
     }
-    if (this.seek && isGap) this.seek.clean = false;
+    if (this.seek && (isGap || adapter.failed?.())) this.seek.clean = false;
     if (this.starting && isGap) this.starting.clean = false;
     this.observeSettling(now, isGap);
     this.observeSeek(now);

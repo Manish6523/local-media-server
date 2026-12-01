@@ -11,6 +11,7 @@ import { Knocks, type Knock } from './knocks';
 import { Limit } from './limits';
 import { PROTOCOL, type Command, type PublicMember, type Report } from './protocol';
 import { PartyRoom, type JoinRequest } from './room';
+import type { VoiceParty } from './voice';
 
 export interface PartyOptions {
   /** Seconds, 0 until known. Asking starts the measurement. `room` is who asks. */
@@ -72,7 +73,7 @@ const BARE = new Set(['party:ping', 'party:list', 'party:start', 'party:leave', 
 
 const no = (error: string): Ack => ({ ok: false, error });
 
-export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, PartyRoom>; close(): void } {
+export function attachParty(io: Server, o: PartyOptions): VoiceParty & { rooms: Map<string, PartyRoom>; close(): void } {
   const now = wholeMonotonic(o.now ?? serverClock());
   const rooms = new Map<string, PartyRoom>();
   const entries = new Map<string, Entry>();
@@ -700,8 +701,20 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
 
   io.on('connection', onConnection);
 
+  function socketsOf(code: string): string[] {
+    const e = entries.get(code);
+    return e ? members(e).flatMap((m) => m.socketId ?? []) : [];
+  }
+
   return {
     rooms,
+    socketsOf,
+    seatOf(socketId) {
+      const s = seats.get(socketId);
+      const e = s && entries.get(s.code);
+      const name = s && e && members(e).find((m) => m.id === s.memberId)?.name;
+      return name === undefined ? null : { code: s!.code, name, others: socketsOf(s!.code).filter((id) => id !== socketId) };
+    },
     close() {
       closed = true;
       io.off('connection', onConnection);
