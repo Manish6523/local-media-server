@@ -78,3 +78,10 @@ export interface PublicMember {
   waitingFor: boolean;
   socketId: string | null;
 }
+
+/** Clock sanity: a gap between suspicious() calls over this is a stall or sleep. */
+export const CLOCK_MONO_GAP = 2000;
+/** Wall time advancing this much more than mono means mono stopped (sleep). */
+export const CLOCK_WALL_EXTRA = 1000;
+/** A broadcast ahead of the estimate by more than this contradicts it. */
+export const CLOCK_CONTRADICTION = 300;
