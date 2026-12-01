@@ -3,6 +3,8 @@ import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { FFMPEG } from "@/lib/ffmpeg";
+import { getAllMedia, getMediaPaths } from "@/lib/db";
+import { isAllowedSubtitlePath } from "@/lib/subtitle-access";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +23,13 @@ function srtToVtt(srtContent: string): string {
   return vtt;
 }
 
+function isAllowed(filePath: string): boolean {
+  return isAllowedSubtitlePath(filePath, {
+    mediaRoots: getMediaPaths(),
+    mediaFiles: getAllMedia().map((media) => media.filepath),
+  });
+}
+
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
@@ -31,10 +40,14 @@ export async function GET(request: NextRequest) {
       return new NextResponse("Missing path parameter", { status: 400 });
     }
 
-    // Security: ensure the path doesn't escape media directories
     const resolved = path.resolve(filePath);
     if (!fs.existsSync(resolved)) {
       return new NextResponse("Subtitle file not found", { status: 404 });
+    }
+
+    // Security: only subtitle files that belong to the media library
+    if (!isAllowed(resolved)) {
+      return new NextResponse("Not a library subtitle file", { status: 403 });
     }
 
     const ext = path.extname(resolved).toLowerCase();
@@ -136,6 +149,9 @@ export async function DELETE(request: NextRequest) {
     const ext = path.extname(resolved).toLowerCase();
     if (![".srt", ".vtt", ".ass", ".ssa", ".sub"].includes(ext)) {
       return NextResponse.json({ error: "Invalid file type" }, { status: 403 });
+    }
+    if (!isAllowed(resolved)) {
+      return NextResponse.json({ error: "Not a library subtitle file" }, { status: 403 });
     }
 
     fs.unlinkSync(resolved);

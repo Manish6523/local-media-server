@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getMediaById } from "@/lib/db";
 import { downloadSubtitle } from "@/lib/opensubtitles";
+import { subtitleFileName } from "@/lib/subtitle-access";
 import path from "path";
 import fs from "fs";
 
@@ -22,9 +23,7 @@ export async function POST(request: NextRequest) {
     const videoBasename = path.basename(media.filepath, path.extname(media.filepath));
     
     // e.g., Movie.Airplane.1980.Bluray.english-sdh.en.srt
-    // Clean subName to be safe for filenames
-    const safeSubName = subName.replace(/[^a-z0-9._-]/gi, '_');
-    const savePath = path.join(videoDir, `${videoBasename}.${safeSubName}.${language}.srt`);
+    const savePath = path.join(videoDir, subtitleFileName(videoBasename, subName, language));
 
     await downloadSubtitle(file_id, savePath);
 
