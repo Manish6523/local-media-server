@@ -143,6 +143,9 @@ const ROWS = [
       await sleep(2500);
       await host.key('ArrowRight');
       await sleep(5000);
+      // Make sure everything is playing (a skip does not always start it), then pause.
+      if ((await video(host))?.paused) { await host.key(' '); await sleep(9000); }
+      const playingNow = [await video(host), await video(guest)];
       const mark = (page) => page.eval('window.__ev.length');
       const [hn, gn] = [await mark(host), await mark(guest)];
       const pressedAt = Date.now();
@@ -152,7 +155,9 @@ const ROWS = [
       const [hp, gp] = [await firstPause(host, hn), await firstPause(guest, gn)];
       const hostDelay = hp ? (hp.at - pressedAt) / 1000 : null;
       const guestDelay = gp ? (gp.at - pressedAt) / 1000 : null;
+      if (process.env.BASELINE_DEBUG) console.log('host events', JSON.stringify((await events(host)).slice(hn).map((e) => [e.type, Math.round(e.at - pressedAt)])), 'guest events', JSON.stringify((await events(guest)).slice(gn).map((e) => [e.type, Math.round(e.at - pressedAt)])));
       return { reproduced: guestDelay !== null && guestDelay - (hostDelay ?? 0) > 4,
+        valid: playingNow.every((v) => v && !v.paused),
         detail: `host paused ${r1(hostDelay)} s after the press, guest ${r1(guestDelay)} s after (guest clock -5 s)` };
     },
   },
@@ -184,7 +189,7 @@ const ROWS = [
       await host.key('ArrowRight');
       await sleep(9000);
       const s = await both(host, guest);
-      const hls = await host.eval("document.querySelector('video').currentSrc.includes('/api/hls/')");
+      const hls = await host.eval("performance.getEntriesByType('resource').some((e) => e.name.includes('/api/hls/'))");
       return { reproduced: hls && s.gap !== null && Math.abs(s.gap) > 1, valid: hls,
         detail: `host on HLS=${hls}: host ${brief(s.host)}; guest ${brief(s.guest)}; gap ${r1(s.gap)} s` };
     },

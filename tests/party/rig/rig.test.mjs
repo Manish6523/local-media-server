@@ -15,9 +15,11 @@ import { screenPosition, gap } from './measure.mjs';
 
 const clip = makeClip({ seconds: 30 });
 const long = makeClip({ seconds: 180 });
+// No audio track: playback then starts from the video clock alone, which keeps two pages' start times within a frame.
+const silent = makeClip({ seconds: 30, audio: 'none' });
 const idOf = async (file) => (await getRig()).ids[path.basename(file)];
 let rigStarting;
-const getRig = () => (rigStarting ??= startRigServer({ clips: [clip, long] }));
+const getRig = () => (rigStarting ??= startRigServer({ clips: [clip, long, silent] }));
 const pages = [];
 const open = async (url, options) => {
   const rig = await getRig();
@@ -43,7 +45,7 @@ test('a rig build leaves the repository .next alone', { timeout: 900000 }, async
   const second = await startRigServer({ clips: [clip, long], force: true });
   try { assert.equal(second.built, true); } finally { await second.close(); }
   assert.deepEqual([stat('.'), stat('BUILD_ID')], before);
-  const third = await startRigServer({ clips: [clip, long] });
+  const third = await startRigServer({ clips: [clip, long, silent] });
   try { assert.equal(third.built, false, 'an unchanged tree is not rebuilt'); } finally { await third.close(); }
 });
 
@@ -56,7 +58,7 @@ test('frame 350 is read at 7.0 s', { timeout: 60000 }, async () => {
 });
 
 test('a page 1 s behind measures 1.00 +- 0.03', { timeout: 60000 }, async () => {
-  const id = await idOf(clip);
+  const id = await idOf(silent);
   const [a, b] = [await open(`/api/stream?id=${id}`), await open(`/api/stream?id=${id}`)];
   await seekPaused(a, 6);
   await seekPaused(b, 5);
