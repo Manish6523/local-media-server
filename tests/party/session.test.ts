@@ -163,7 +163,7 @@ describe('party session', { concurrency: 8 }, () => {
     const ack = await p.session.join(` ${code.toLowerCase()} `, 'Ann');
     assert.equal(ack.ok, true);
     assert.deepEqual(p.state.members.map((m) => m.name), ['Host', 'Ann']);
-    assert.equal(p.session.chat('hello'), true);
+    assert.equal(await p.session.chat('hello'), true);
     await p.until(() => p.state.messages.some((m) => m.text === 'hello'));
     await host.receive('party:message');
     p.close();
@@ -219,21 +219,23 @@ describe('party session', { concurrency: 8 }, () => {
     await p.until(() => t.w.of('party:ping').length >= 8);
     const first = p.sid;
     let mid = -1;
+    const chats: Promise<boolean>[] = [];
     p.socket.once('disconnect', () => {
       p.session.command({ type: 'pause' });
       p.session.report(report());
-      assert.equal(p.session.chat('lost'), false);
+      chats.push(p.session.chat('lost'));
       p.session.start();
       void p.session.list().then(() => { mid = 1; });
       p.session.approve('x'); p.session.decline('x'); p.session.handOver('x');
     });
-    p.socket.on('connect', () => { p.session.command({ type: 'seek', to: 50 }); p.session.report(report()); assert.equal(p.session.chat('early'), false); });
+    p.socket.on('connect', () => { p.session.command({ type: 'seek', to: 50 }); p.session.report(report()); chats.push(p.session.chat('early')); });
     await t.drop(p);
     await p.online();
     await p.until(() => p.state.timeline?.position === 50 && !p.state.timeline.playing && mid === 1);
     const log = t.w.log.filter((x) => x.sid === p.sid);
     assert.notEqual(p.sid, first);
     assert.equal(log[0].event, 'party:resume');
+    assert.ok((await Promise.all(chats)).every((x) => !x));
     const answered = log.findIndex((x) => x.event === 'party:command');
     assert.ok(answered > 0);
     assert.deepEqual(types(t, p.sid), ['pause', 'seek 50']);
@@ -248,7 +250,7 @@ describe('party session', { concurrency: 8 }, () => {
     await p.until(() => t.w.of('party:resume').length === 1);
     p.session.command({ type: 'pause' });
     p.session.report(report());
-    assert.equal(p.session.chat('x'), false);
+    assert.equal(await p.session.chat('x'), false);
     p.session.start();
     await sleep(700);
     assert.deepEqual([...new Set(t.w.log.filter((x) => x.sid === p.sid).map((x) => x.event))], ['party:resume', 'party:ping']);
@@ -265,8 +267,9 @@ describe('party session', { concurrency: 8 }, () => {
     (p.socket.io.engine as unknown as { _pingTimeoutTime: number })._pingTimeoutTime = 1; // as after sleep
     p.session.command({ type: 'pause' });
     p.session.report(report());
-    assert.equal(p.session.chat('x'), false, 'and it is not said to be sent');
+    const chat = p.session.chat('x');
     p.socket.emit('party:chat', { text: 'by somebody else' });
+    assert.equal(await chat, false, 'and it is not said to be sent');
     await p.until(() => p.sid && p.sid !== first);
     await p.until(() => p.state.timeline && !p.state.timeline.intent);
     assert.equal(t.w.log.find((x) => x.sid === p.sid)!.event, 'party:resume');
@@ -289,7 +292,7 @@ describe('party session', { concurrency: 8 }, () => {
     transport.writable = false;
     p.session.report(report());
     transport.writable = true;
-    p.session.chat('takes along what was kept');
+    void p.session.chat('takes along what was kept');
     await p.until(() => t.w.of('party:chat').length === 1);
     await sleep(50);
     assert.equal(t.w.of('party:report').length, 1, 'dropped, not kept');
@@ -466,7 +469,7 @@ describe('party session', { concurrency: 8 }, () => {
         const before = p.sid;
         await p.until(() => p.session.serverNow() !== null);
         proxy.set({ blackhole: true });
-        p.session.chat('a message that is stuck');
+        void p.session.chat('a message that is stuck');
         const heard = p.states.length;
         await p.pass(4500);
         assert.deepEqual([p.state.connection, p.sid, p.session.mustPause()], ['online', before, false]);
@@ -501,7 +504,7 @@ describe('party session', { concurrency: 8 }, () => {
       assert.equal(p.state.connection, 'online', 'what has arrived since comes first');
       await p.pass(60_000, 60_000);
       await p.until(() => p.state.connection === 'offline');
-      assert.equal(p.session.mustPause(), false, 'since now');
+      assert.equal(p.session.mustPause(), true, 'for two minutes nobody was heard');
     });
   });
 
@@ -741,7 +744,7 @@ describe('party session', { concurrency: 8 }, () => {
   on('a party at rev 40 is left for one at rev 1', async (t) => {
     const p = await hosting(t);
     for (let i = 0; i < 20; i++) { p.session.command({ type: i % 2 ? 'play' : 'pause' }); }
-    p.session.chat('old');
+    void p.session.chat('old');
     await p.until(() => p.state.timeline!.rev >= 20 && p.state.messages.length);
     const guest = await t.s.client();
     void guest.join(p.room!.code, 'At the door');
@@ -766,7 +769,7 @@ describe('party session', { concurrency: 8 }, () => {
     const joining = p.session.join('QQQQQQ', 'Ann');
     await p.until(() => t.w.of('party:join').length === 1);
     p.session.command({ type: 'pause' });
-    assert.equal(p.session.chat('x'), false, 'nobody knows where it would go');
+    assert.equal(await p.session.chat('x'), false, 'nobody knows where it would go');
     await sleep(200);
     assert.equal(commands(t).length, 0);
     answer();
@@ -782,8 +785,8 @@ describe('party session', { concurrency: 8 }, () => {
     t.w.tamper = (x) => {
       if (x.event !== 'party:join') return undefined;
       const socket = t.s.io.sockets.sockets.get(x.sid)!;
-      for (const rev of [500, 501]) socket.emit('party:timeline', { ...p.state.timeline, rev, serverTime: t.s.now() });
-      socket.emit('party:message', { id: 99, name: 'x', text: 'old', timestamp: 1 });
+      for (const rev of [500, 501]) socket.emit('party:timeline', { ...p.state.timeline, code: old, rev, serverTime: t.s.now() });
+      socket.emit('party:message', { code: old, id: 99, name: 'x', text: 'old', timestamp: 1 });
       return undefined;
     };
     assert.equal((await p.session.join(code, 'Ann')).ok, true);
@@ -913,7 +916,7 @@ describe('party session', { concurrency: 8 }, () => {
     late[1]();
     assert.equal((await again).ok, true);
     await sleep(200);
-    assert.equal(p.session.chat('still here'), true);
+    assert.equal(await p.session.chat('still here'), true);
     await host.receive('party:message');
     assert.equal(t.w.of('party:leave').length, 0);
   });
@@ -1199,6 +1202,424 @@ describe('party session', { concurrency: 8 }, () => {
     await went(24);
   });
 
+  // ---- one wish at a time, one room at a time
+
+  /** A page that held a seat and was refreshed: the token is stored and nobody has used it yet. */
+  async function refreshed(t: T, enter: (p: Page) => Promise<Ack>): Promise<Page> {
+    const p = t.page();
+    assert.equal((await enter(p)).ok, true);
+    p.close();
+    await sleep(80);
+    const q = t.page({ store: p.store });
+    await q.session.list();
+    return q;
+  }
+  const at = (t: T, p: Page) => [...t.s.party.rooms].filter(([, r]) => r.snapshot('').members.some((m) => m.socketId === p.sid)).map(([c]) => c);
+
+  on('resume pressed while a join is under way: the resumed party, on both sides', async (t) => {
+    const A = await party(t.s, { guests: 0 });
+    const B = await party(t.s, { guests: 0 });
+    const p = await refreshed(t, (x) => x.session.join(A.code, 'Ann'));
+    const joining = p.session.join(B.code, 'Ann');
+    const resuming = p.session.resume(A.code);
+    assert.equal((await joining).error, 'cancelled');
+    assert.deepEqual([(await resuming).ok, (await resuming).code], [true, A.code]);
+    await sleep(200);
+    await A.host.ask('party:chat', { text: 'said in A' });
+    await B.host.ask('party:chat', { text: 'said in B' });
+    await A.host.ask('party:start');
+    await p.until(() => p.room?.status === 'started' && p.state.messages.length);
+    assert.deepEqual([p.room!.code, p.state.messages.map((m) => m.text), at(t, p), p.saved()!.code], [A.code, ['said in A'], [A.code], A.code]);
+    assert.deepEqual(B.host.members().map((m) => m.name), ['Host']);
+  });
+
+  on('resume of the party it is in, while a join is under way: the join is off, and where it is is asked for', async (t) => {
+    const p = await hosting(t);
+    const { code } = p.room!;
+    const B = await party(t.s, { guests: 0 });
+    t.w.tamper = (x) => (x.event === 'party:join' ? 'drop' : undefined);
+    const joining = p.session.join(B.code, 'Ann');
+    await p.until(() => t.w.of('party:join').length === 1);
+    const ack = await p.session.resume(code);
+    assert.equal((await joining).error, 'cancelled');
+    assert.deepEqual([ack.ok, ack.code, p.room!.code], [true, code, code]);
+    assert.equal(t.w.of('party:resume').length, 1, 'not taken for granted');
+  });
+
+  on('a wish for one party answers who waits for another with cancelled', async (t) => {
+    const A = await party(t.s, { guests: 0 });
+    const B = await party(t.s, { guests: 0 });
+    const p = await refreshed(t, (x) => x.session.join(A.code, 'Ann'));
+    const resuming = p.session.resume(A.code);
+    const joining = p.session.join(B.code, 'Ann');
+    assert.equal((await resuming).error, 'cancelled');
+    assert.equal((await joining).code, B.code);
+    await sleep(100);
+    assert.deepEqual([p.room!.code, at(t, p)], [B.code, [B.code]]);
+    const q = await refreshed(t, (x) => x.session.join(A.code, 'Bob'));
+    let answer = () => {};
+    t.w.tamper = (x) => (x.event === 'party:resume' ? (real, reply) => { answer = () => reply(real); } : undefined);
+    const first = q.session.resume(A.code);
+    await q.until(() => t.w.of('party:resume', q.sid).length === 1);
+    q.store.set(KEY, JSON.stringify({ code: B.code, token: 'x' }));
+    const second = q.session.resume(B.code);
+    assert.equal((await first).error, 'cancelled');
+    await q.until(() => t.w.of('party:resume', q.sid).length === 2);
+    answer();
+    assert.equal((await second).error, 'noSeat');
+  });
+
+  on('a resume is not sent while a join is under way: the server would go back', async (t) => {
+    const A = await party(t.s, { guests: 0 });
+    const B = await party(t.s, { guests: 0 });
+    const p = t.page();
+    await p.session.join(A.code, 'Ann');
+    t.w.tamper = (x) => (x.event === 'party:resume' ? { ok: false, error: 'busy' } : undefined);
+    await t.drop(p);
+    await p.until(() => t.w.of('party:resume').length === 1);
+    let answer = () => {};
+    t.w.tamper = (x) => (x.event === 'party:join' ? (real, reply) => { answer = () => reply(real); } : undefined);
+    const joining = p.session.join(B.code, 'Ann');
+    await p.until(() => t.w.of('party:join').length === 2);
+    await sleep(1300);
+    assert.equal(t.w.of('party:resume').length, 1);
+    answer();
+    assert.equal((await joining).ok, true);
+    await sleep(1200);
+    assert.deepEqual([p.room!.code, at(t, p), t.w.of('party:resume').length], [B.code, [B.code], 1]);
+  });
+
+  on('pushes of another party, or of none, are not taken and do not count as heard', async (t) => {
+    const p = await hosting(t, { tick: NEVER });
+    const before = p.state;
+    const me = t.s.io.sockets.sockets.get(p.sid!)!;
+    const sid = p.sid;
+    for (const code of ['OTHERS', undefined]) {
+      me.emit('party:timeline', { ...before.timeline, code, rev: 900, serverTime: t.s.now() });
+      me.emit('party:members', { code, members: [] });
+      me.emit('party:message', { code, id: 900, name: 'x', text: 'x', timestamp: 1 });
+      me.emit('party:joinRequested', { code, requestId: 'x', name: 'x' });
+      me.emit('party:started', { code }); me.emit('party:ended', { code }); me.emit('party:replaced', { code });
+    }
+    await sleep(100);
+    assert.deepEqual([p.state.timeline!.rev === 900, p.state.messages, p.state.requests, p.state.ended, p.state.members.length], [false, [], [], null, 1]);
+    me.emit('party:joinRequested', { code: p.room!.code, requestId: 'y', name: 'y' });
+    await p.until(() => p.state.requests.length === 1);
+    me.emit('party:joinCancelled', { code: 'OTHERS', requestId: 'y' });
+    await sleep(50);
+    assert.equal(p.state.requests.length, 1);
+    assert.equal('code' in p.state.timeline!, false, 'a timeline is a timeline');
+    // The server goes on talking, but of another room: after 5 s that is silence.
+    const { emit } = me;
+    me.emit = ((e: string, d: object, ...rest: unknown[]) => emit.call(me, e, e === 'party:timeline' ? { ...d, code: 'OTHERS' } : d, ...rest)) as typeof emit;
+    const toSocket = t.s.io.to.bind(t.s.io);
+    t.s.io.to = ((ids: string[]) => { const op = toSocket(ids); const real = op.emit.bind(op); op.emit = ((e: string, d: object) => real(e, e === 'party:timeline' ? { ...d, code: 'OTHERS' } : d)) as typeof op.emit; return op; }) as typeof toSocket;
+    for (let i = 0; i < 4; i++) {
+      assert.equal(p.sid, sid, 'not yet');
+      emit.call(me, 'party:timeline', { ...before.timeline, code: 'OTHERS', rev: 901, serverTime: t.s.now() });
+      await sleep(30);
+      await p.pass(1300);
+    }
+    t.s.io.to = toSocket;
+    await p.until(() => { p.session.tick(); return p.sid && p.sid !== sid; });
+    await p.online();
+  });
+
+  on('knocking, then resume: the knock is off, for the host too, and a drop changes nothing', async (t) => {
+    const B = await party(t.s, { guests: 0, started: true });
+    const p = await refreshed(t, (x) => x.session.create(FILM, 'Ann', 0));
+    const A = p.saved()!.code;
+    assert.equal((await p.session.join(B.code, 'Ann')).error, 'pending');
+    assert.equal((await p.session.resume(A)).ok, true);
+    assert.deepEqual([p.state.pending, p.room!.code, p.room!.isHost], [false, A, true]);
+    await B.host.receive('party:joinCancelled');
+    await t.drop(p);
+    await p.online();
+    await sleep(100);
+    assert.deepEqual([p.room!.code, p.room!.isHost, p.saved()!.code, at(t, p)], [A, true, A, [A]]);
+    assert.equal(B.host.got('party:joinRequested').length, 1);
+  });
+
+  on('knocking, then a create that is refused: the knock is off all the same', async (t) => {
+    const B = await party(t.s, { guests: 0, started: true });
+    const p = t.page();
+    assert.equal((await p.session.join(B.code, 'Ann')).error, 'pending');
+    t.w.tamper = (x) => (x.event === 'party:create' ? { ok: false, error: 'full' } : undefined);
+    assert.equal((await p.session.create(FILM, 'Ann', 0)).error, 'full');
+    assert.equal(p.state.pending, false);
+    await B.host.receive('party:joinCancelled');
+  });
+
+  on('resume of a party it has no token for changes nothing', async (t) => {
+    const B = await party(t.s, { guests: 0, started: true });
+    const p = t.page();
+    await p.session.join(B.code, 'Ann');
+    assert.equal((await p.session.resume(B.code)).error, 'noSeat');
+    assert.equal(p.state.pending, true);
+    assert.equal(B.host.got('party:joinCancelled').length, 0);
+  });
+
+  on('a seat left while down and a knock at the same party: the knock stands', async (t) => {
+    const { host, code } = await party(t.s, { guests: 0 });
+    const p = t.page();
+    await p.session.join(code, 'Ann');
+    await host.ask('party:start');
+    let joining: Promise<Ack> | null = null;
+    p.socket.once('disconnect', () => { p.session.leave(); joining = p.session.join(code, 'Ann'); });
+    await t.drop(p);
+    await p.until(() => joining);
+    assert.equal((await joining!).error, 'pending');
+    await host.until(() => host.members().length === 1); // the seat was left
+    assert.equal(host.got('party:joinCancelled').length, 0);
+    await host.ask('party:approve', { requestId: (await host.receive('party:joinRequested')).requestId });
+    await p.online();
+  });
+
+  for (const how of ['held', 'stored'] as const) {
+    on(`join of a party whose ${how} seat it has is that seat, also the host's`, async (t) => {
+      const p = how === 'stored' ? await refreshed(t, (x) => x.session.create(FILM, 'Ann', 0)) : t.page();
+      if (how === 'held') await p.session.create(FILM, 'Ann', 0);
+      const { code, token } = p.saved()!;
+      const ack = await p.session.join(code.toLowerCase(), 'Ann');
+      assert.deepEqual([ack.ok, ack.code, ack.token], [true, code, token]);
+      assert.deepEqual([p.room!.isHost, p.state.members.length, p.saved()!.token, p.state.pending], [true, 1, token, false]);
+      assert.equal(t.w.of('party:join').length, 0);
+    });
+  }
+
+  on('join of a party whose seat is gone: a fresh one, with no end in between', async (t) => {
+    const { host, code } = await party(t.s, { guests: 0 });
+    const p = t.page();
+    p.store.set(KEY, JSON.stringify({ code, token: 'nonsense' }));
+    const joining = p.session.join(code, 'Ann');
+    assert.equal(p.session.join(code, 'Ann'), joining, 'pressed twice');
+    assert.equal((await joining).ok, true);
+    assert.ok(p.states.every((x) => x.ended === null));
+    assert.deepEqual([host.members().map((m) => m.name), t.w.of('party:join').length], [['Host', 'Ann'], 1]);
+    assert.notEqual(p.saved()!.token, 'nonsense');
+  });
+
+  on('join of a party whose seat is not confirmed in time, or that is over, makes no second seat', async (t) => {
+    const { host, code } = await party(t.s, { guests: 0 });
+    const p = await refreshed(t, (x) => x.session.join(code, 'Ann'));
+    const { token } = p.saved()!;
+    t.w.tamper = (x) => (x.event === 'party:resume' ? { ok: false, error: 'failed' } : undefined);
+    const joining = p.session.join(code, 'Ann');
+    await p.until(() => t.w.of('party:resume').length >= 2);
+    await p.pass(8500);
+    assert.equal((await joining).ok, false);
+    assert.equal(t.w.of('party:join', p.sid).length, 0);
+    t.w.tamper = () => undefined;
+    await p.online();
+    assert.deepEqual([p.saved()!.token, host.members().length], [token, 2]);
+    const q = t.page();
+    q.store.set(KEY, JSON.stringify({ code: 'QQQQQQ', token: 'x' }));
+    assert.equal((await q.session.join('QQQQQQ', 'Ann')).error, 'noRoom');
+    assert.equal(q.state.ended, 'ended');
+  });
+
+  on('join of its own party called off: no fresh seat follows', async (t) => {
+    const { code } = await party(t.s, { guests: 0 });
+    const p = t.page();
+    await p.session.list();
+    p.store.set(KEY, JSON.stringify({ code, token: 'nonsense' }));
+    const joining = p.session.join(code, 'Ann');
+    p.session.cancelJoin();
+    assert.equal((await joining).error, 'cancelled');
+    await p.until(() => p.state.ended === 'noSeat');
+    await sleep(100);
+    assert.equal(t.w.of('party:join').length, 0);
+  });
+
+  on('an owed catch-up comes after an older resume answers', async (t) => {
+    const A = await party(t.s, { guests: 0 });
+    const B = await party(t.s, { guests: 0 });
+    const p = t.page();
+    await p.session.join(A.code, 'Ann');
+    const held: (() => void)[] = [];
+    t.w.tamper = (x) => (x.event === 'party:resume' || x.event === 'party:join' ? (real, reply) => { held.push(() => reply(real)); } : undefined);
+    await t.drop(p);
+    await p.until(() => held.length === 1);
+    void p.session.join(B.code, 'Ann');
+    await p.until(() => B.host.members().length === 2);
+    p.session.cancelJoin();
+    t.w.tamper = () => undefined;
+    held[0]();
+    await sleep(100);
+    held[1]();
+    await p.until(() => p.state.ended === 'noSeat', 2000);
+    await B.host.until(() => B.host.members().length === 1);
+  });
+
+  // ---- what the server refuses
+
+  for (const error of ['full', 'busy'] as const) {
+    on(`a knock made again and refused as ${error}`, async (t) => {
+      const { code } = await party(t.s, { guests: 0, started: true });
+      const p = t.page();
+      await p.session.join(code, 'Ann');
+      t.w.tamper = (x) => (x.event === 'party:join' ? { ok: false, error } : undefined);
+      await t.drop(p);
+      await p.until(() => p.state.ended === error);
+      assert.equal(p.state.pending, false);
+    });
+  }
+
+  on('chat: true once the server has it, false when it refuses or never answers', async (t) => {
+    const p = await hosting(t);
+    assert.equal(await p.session.chat(' a '), true);
+    for (const bad of ['', '  ', 'x'.repeat(201)]) assert.equal(await p.session.chat(bad), false);
+    t.w.tamper = (x) => (x.event === 'party:chat' ? { ok: false, error: 'busy' } : undefined);
+    assert.equal(await p.session.chat('x'), false);
+    t.w.tamper = (x) => (x.event === 'party:chat' ? 'drop' : undefined);
+    const lost = p.session.chat('x');
+    await p.until(() => t.w.of('party:chat').length === 3);
+    await t.drop(p);
+    assert.equal(await lost, false);
+  });
+
+  on('an approval that is refused shows as a notice until the next action', async (t) => {
+    const p = await hosting(t);
+    const guest = await t.s.client();
+    void guest.join(p.room!.code, 'A');
+    await p.until(() => p.state.requests.length === 1);
+    assert.equal(p.state.notice, null);
+    const { requestId } = p.state.requests[0];
+    t.w.tamper = (x) => (x.event === 'party:approve' ? { ok: false, error: 'full' } : undefined);
+    const acts: (() => unknown)[] = [
+      () => p.session.command({ type: 'pause' }), () => p.session.chat('x'), () => p.session.start(), () => p.session.handOver('nobody'),
+      () => p.session.cancelJoin(), () => p.session.resume(p.room!.code), () => p.session.join(p.room!.code, 'Host'), () => p.session.decline('nobody'),
+    ];
+    for (const act of acts) {
+      p.session.approve(requestId);
+      await p.until(() => p.state.notice === 'full');
+      assert.equal(p.state.requests.length, 1);
+      p.session.report(report());
+      await p.session.list();
+      assert.equal(p.state.notice, 'full');
+      void act();
+      assert.equal(p.state.notice, null, `${act}`);
+    }
+    p.session.approve(requestId);
+    await p.until(() => p.state.notice === 'full');
+    p.session.leave();
+    assert.equal(p.state.notice, null);
+  });
+
+  on('questions under way when the page is replaced are answered at once', async (t) => {
+    const { code } = await party(t.s, { guests: 0 });
+    const p = t.page();
+    await p.session.join(code, 'Ann');
+    t.w.tamper = (x) => (x.event === 'party:list' ? 'drop' : undefined);
+    const asked = p.session.list();
+    await p.until(() => t.w.of('party:list').length === 1);
+    t.s.io.emit('party:replaced', { code });
+    const before = performance.now();
+    assert.equal((await asked).error, 'replaced');
+    assert.ok(performance.now() - before < 1000);
+  });
+
+  on('a seat is given back for up to 30 s, and not for ever', async (t) => {
+    const { host, code } = await party(t.s, { guests: 0 });
+    const p = t.page({ tick: NEVER });
+    await p.session.join(code, 'Ann');
+    let busy = true;
+    t.w.tamper = (x) => (x.event === 'party:leave' && busy ? { ok: false, error: 'busy' } : undefined);
+    p.session.leave();
+    for (let i = 0; i < 25; i++) { await p.pass(1000); await sleep(3); }
+    const n = t.w.of('party:leave').length;
+    assert.ok(n > 10, `${n}`);
+    for (let i = 0; i < 10; i++) { await p.pass(1000); await sleep(3); }
+    const all = t.w.of('party:leave').length;
+    await t.drop(p);
+    for (let i = 0; i < 5; i++) { await p.pass(1000); await sleep(3); }
+    assert.equal(t.w.of('party:leave').length, all, 'over');
+    busy = false;
+    const q = t.page({ tick: NEVER });
+    await q.session.join(code, 'Bob');
+    busy = true;
+    q.session.leave();
+    for (let i = 0; i < 12; i++) { await q.pass(1000); await sleep(3); }
+    busy = false;
+    for (let i = 0; i < 2; i++) { await q.pass(1000); await sleep(3); }
+    await host.until(() => !host.members().some((m) => m.name === 'Bob'));
+  });
+
+  // ---- silence and the film
+
+  for (const clock of ['mono', 'wall', 'both'] as const) {
+    on(`sleep by ${clock}: must pause at once, until something is heard`, async (t) => {
+      const p = await hosting(t, { tick: NEVER });
+      const skip = (ms: number) => { if (clock !== 'wall') p.mono += ms; if (clock !== 'mono') p.wall += ms; };
+      skip(12_000);
+      assert.equal(p.session.mustPause(), false);
+      skip(3500);
+      assert.equal(p.session.mustPause(), true);
+      const rev = p.states.length;
+      void rev;
+      await p.until(() => !p.session.mustPause(), 3000); // a broadcast
+      skip(1_200_000);
+      assert.equal(p.session.mustPause(), true);
+      t.w.tamper = (x) => (x.event === 'party:resume' ? 'swallow' : undefined);
+      p.session.tick();
+      await sleep(5);
+      skip(300);
+      p.session.tick();
+      if (p.state.connection !== 'online') assert.equal(p.session.mustPause(), true, 'the coast does not start over');
+    });
+  }
+
+  on('the coast starts 5 s after the last thing heard, or at the drop if that is earlier', async (t) => {
+    await proxied(t.s, async (proxy) => {
+      const p = await hosting(t, { origin: proxy.origin, tick: NEVER });
+      proxy.set({ blackhole: true });
+      p.mono += 12_000; p.wall += 12_000; // no tick looked
+      p.session.tick();
+      await p.until(() => { p.session.tick(); return p.state.connection === 'offline'; });
+      assert.equal(p.session.mustPause(), false);
+      p.mono += 3400; p.wall += 3400;
+      assert.equal(p.session.mustPause(), true);
+    });
+    const q = await hosting(t, { tick: NEVER });
+    q.socket.io.reconnectionDelay(60_000).reconnectionDelayMax(60_000);
+    q.socket.io.engine.close();
+    await q.until(() => q.state.connection === 'offline');
+    q.mono += 9500;
+    assert.equal(q.session.mustPause(), false);
+    q.mono += 600;
+    assert.equal(q.session.mustPause(), true);
+  });
+
+  on('a connection that comes back without the seat does not start the coast over', async (t) => {
+    const p = await hosting(t, { tick: NEVER });
+    t.w.tamper = (x) => (x.event === 'party:resume' ? 'swallow' : undefined);
+    p.socket.once('disconnect', () => { p.mono += 4000; });
+    await t.drop(p);
+    await p.until(() => t.w.of('party:resume').length === 1);
+    p.mono += 5000;
+    assert.equal(p.session.mustPause(), false);
+    p.mono += 1100;
+    assert.equal(p.session.mustPause(), true);
+  });
+
+  on('two ticks in one turn after a gap are one look', async (t) => {
+    const p = await hosting(t, { tick: NEVER });
+    const { sid } = p;
+    p.session.tick();
+    p.mono += 20_000; p.wall += 20_000;
+    p.session.tick(); p.session.tick(); p.session.tick();
+    assert.equal(p.state.connection, 'online');
+    await sleep(2100);
+    p.session.tick();
+    await sleep(50);
+    assert.deepEqual([p.sid, p.state.connection], [sid, 'online']);
+    p.mono += 20_000; p.wall += 20_000;
+    p.session.tick();
+    await sleep(150);
+    p.session.tick();
+    assert.notEqual(p.state.connection, 'online', 'nothing came');
+  });
+
   // ---- what the page sees
 
   on('the state is the same object until something changes', async (t) => {
@@ -1216,14 +1637,14 @@ describe('party session', { concurrency: 8 }, () => {
     assert.equal(p.state, s1);
     assert.deepEqual([a, b], [na, nb]);
     off(); off();
-    p.session.chat('x');
+    void p.session.chat('x');
     await p.until(() => p.state.messages.length === 1);
     assert.notEqual(p.state, s1);
     assert.equal(a, na);
     assert.ok(b > nb, 'and it goes on without');
     assert.equal(p.session.getState(), p.session.getState());
     const again = p.session.subscribe(() => { a++; });
-    p.session.chat('y');
+    void p.session.chat('y');
     await p.until(() => a > na);
     again();
   });
@@ -1232,14 +1653,14 @@ describe('party session', { concurrency: 8 }, () => {
     const p = await hosting(t);
     const { code } = p.room!;
     const me = t.s.io.sockets.sockets.get(p.sid!)!;
-    for (let i = 1; i <= 250; i++) for (let k = 0; k < 2; k++) me.emit('party:message', { id: i, name: 'x', text: `${i}`, timestamp: 1 });
+    for (let i = 1; i <= 250; i++) for (let k = 0; k < 2; k++) me.emit('party:message', { code, id: i, name: 'x', text: `${i}`, timestamp: 1 });
     await p.until(() => p.state.messages.at(-1)?.id === 250);
     assert.equal(p.state.messages.length, 200);
     assert.equal(p.state.messages[0].id, 51);
     const guests: Client[] = [];
     for (const name of ['A', 'B', 'C']) { const c = await t.s.client(); void c.join(code, name); guests.push(c); }
     await p.until(() => p.state.requests.length === 3);
-    me.emit('party:joinRequested', p.state.requests[0]);
+    me.emit('party:joinRequested', { ...p.state.requests[0], code });
     await sleep(50);
     assert.equal(p.state.requests.length, 3);
     await t.drop(p);
@@ -1270,7 +1691,7 @@ describe('party session', { concurrency: 8 }, () => {
     p.session.handOver(p.state.members.find((m) => m.name === 'A')!.id);
     await p.until(() => p.room && !p.room.isHost);
     assert.deepEqual(p.state.requests, []);
-    t.s.io.sockets.sockets.get(p.sid!)!.emit('party:joinRequested', { requestId: 'x', name: 'x' });
+    t.s.io.sockets.sockets.get(p.sid!)!.emit('party:joinRequested', { code, requestId: 'x', name: 'x' });
     await sleep(50);
     assert.deepEqual(p.state.requests, []);
   });
@@ -1313,7 +1734,7 @@ test('getSession: one per page, woken by the browser, ticking without a page com
     assert.equal(w.of('party:ping').length, 24);
     assert.equal((session.socket().auth as { protocol: number }).protocol, PROTOCOL);
     const m = session.socket().io;
-    assert.deepEqual([m.reconnectionDelay(), m.reconnectionDelayMax(), m.engine.transport.name], [300, 3000, 'websocket']);
+    assert.deepEqual([m.reconnectionDelay(), m.reconnectionDelayMax(), m.engine.transport.name, m.timeout()], [300, 3000, 'websocket', 5000]);
     const reply = session.info('ABCDEF');
     assert.equal((await reply).error, 'noRoom');
     assert.ok(timers.length >= 1, 'it ticks by itself');

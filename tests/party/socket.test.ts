@@ -296,7 +296,7 @@ describe('party on sockets', { concurrency: 8 }, () => {
   on('what the room says while a seat is taken reaches the new socket', async (s) => {
     const { host, guest } = await party(s);
     for (const c of [host, guest]) {
-      const list = await c.until(() => c.got<PublicMember[]>('party:members').find((l) => l.some((m) => m.id === c.memberId)));
+      const list = await c.until(() => c.got<{ members: PublicMember[] }>('party:members').find((l) => l.members.some((m) => m.id === c.memberId)));
       assert.ok(list);
     }
     // A party without a host: everyone was away, and a guest is back first.
@@ -310,7 +310,7 @@ describe('party on sockets', { concurrency: 8 }, () => {
     const a = await back.resume(code, token);
     assert.equal(a.snapshot.timelines.at(-1)!.intent, false);
     assert.deepEqual(a.messages.map((m) => [m.text, m.isSystem]), [['Waiting for the host', true]]);
-    assert.deepEqual(await back.receive('party:message'), a.messages[0]);
+    assert.deepEqual(await back.receive('party:message'), { ...a.messages[0], code });
     assert.deepEqual((await back.resume(code, token)).messages.map((m) => m.text), ['Waiting for the host', 'Waiting for the host'].slice(0, 2));
   });
 
@@ -369,6 +369,28 @@ describe('party on sockets', { concurrency: 8 }, () => {
     assert.notEqual((await f.create({ createId })).code, a.code, 'after 60 s it is a new one');
   });
 
+  on('every push says which party it is of', async (s) => {
+    const { host, guest, code } = await party(s, { started: true });
+    await guest.ask('party:chat', { text: 'x' });
+    const ks: Client[] = [];
+    for (const n of ['A', 'B', 'C']) { const k = await s.client(); await k.join(code, n); ks.push(k); }
+    const id = (n: string) => host.got('party:joinRequested').find((x) => x.name === n)!.requestId;
+    await host.until(() => host.got('party:joinRequested').length === 3);
+    await host.ask('party:approve', { requestId: id('A') });
+    await host.ask('party:decline', { requestId: id('B') });
+    await ks[2].ask('party:cancelJoin');
+    const again = await s.client();
+    await again.resume(code, guest.token);
+    await guest.receive('party:replaced');
+    host.socket.disconnect(); // with a system message once nobody leads
+    guest.socket.disconnect();
+    await s.skip(700_000, 600);
+    const all = [host, guest, again, ...ks].flatMap((c) => c.events).filter((e) => e.event.startsWith('party:'));
+    const kinds = [...new Set(all.map((e) => e.event))].sort();
+    assert.deepEqual(kinds, ['approved', 'declined', 'joinCancelled', 'joinRequested', 'members', 'message', 'replaced', 'started', 'timeline'].map((k) => `party:${k}`));
+    for (const e of all) assert.equal((e.data as { code?: string }).code, code, e.event);
+  });
+
   // ---- knocks
 
   on('approved after 20 s: a seat, and everything that goes with it', async (s) => {
@@ -404,15 +426,17 @@ describe('party on sockets', { concurrency: 8 }, () => {
     assert.deepEqual(await at[0].receive('party:declined'), { code, requestId: ids[0], reason: 'declined' });
     await at[2].ask('party:cancelJoin');
     at[3].socket.disconnect();
-    await at[4].ask('party:leave');
-    await host.until(() => host.got('party:joinCancelled').length === 3);
-    assert.deepEqual(new Set(host.got('party:joinCancelled').map((r) => r.requestId)), new Set([ids[2], ids[3], ids[4]]));
-    for (const i of [0, 2, 3, 4]) assert.equal((await host.ask('party:approve', { requestId: ids[i] })).error, 'noRequest');
+    await at[4].ask('party:leave'); // of a seat, and it has none
+    await at[4].ask('party:leave', { code, token: host.token.replace(/./g, 'x') });
+    await host.until(() => host.got('party:joinCancelled').length === 2);
+    assert.deepEqual(new Set(host.got('party:joinCancelled').map((r) => r.requestId)), new Set([ids[2], ids[3]]));
+    for (const i of [0, 2, 3]) assert.equal((await host.ask('party:approve', { requestId: ids[i] })).error, 'noRequest');
     await s.skip(29_000);
     assert.equal(at[1].got('party:declined').length, 0);
     await s.skip(1000);
     assert.deepEqual(await at[1].receive('party:declined'), { code, requestId: ids[1], reason: 'timeout' });
-    await host.until(() => host.got('party:joinCancelled').at(-1)?.requestId === ids[1]);
+    assert.deepEqual((await at[4].receive('party:declined')).reason, 'timeout');
+    await host.until(() => host.got('party:joinCancelled').some((x) => x.requestId === ids[1]));
     assert.equal((await host.ask('party:approve', { requestId: ids[1] })).error, 'noRequest');
     assert.equal((await at[1].join(code, 'Out')).error, 'pending', 'and may knock again');
   });

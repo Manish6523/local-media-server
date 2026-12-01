@@ -83,7 +83,7 @@ export class Client {
   got<T = Told>(event: string): T[] { return this.events.filter((e) => e.event === event).map((e) => e.data as T); }
   last<T = Told>(event: string): T | undefined { return this.got<T>(event).at(-1); }
   timeline(): Timeline { return this.last<Timeline>('party:timeline')!; }
-  members(): PublicMember[] { return this.last<PublicMember[]>('party:members')!; }
+  members(): PublicMember[] { return this.last<{ members: PublicMember[] }>('party:members')!.members; }
 
   async until<T>(what: () => T | undefined | null | false, ms = 3000): Promise<T> {
     for (const end = Date.now() + ms; ;) {

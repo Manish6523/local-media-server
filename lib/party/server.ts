@@ -219,7 +219,7 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
       tell(e, to, 'party:message', m);
       return;
     }
-    tell(e, to, `party:${event}`, event === 'ended' ? { code: e.code, ...(data as object) } : data);
+    tell(e, to, `party:${event}`, event === 'members' ? { members: data } : data as object);
     if (event === 'members') {
       const list = data as PublicMember[];
       e.emptySince = list.some((m) => m.socketId !== null) ? null : e.emptySince ?? now();
@@ -227,9 +227,10 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
     }
   }
 
-  function tell(e: Entry, to: string | 'all', event: string, data: unknown): void {
+  /** With the code: a client may be between two parties, and must know which one is talking. */
+  function tell(e: Entry, to: string | 'all', event: string, data: object): void {
     const ids = members(e).filter((m) => m.socketId !== null && (to === 'all' || m.id === to)).map((m) => m.socketId as string);
-    if (ids.length) io.to(ids).emit(event, data); // to nobody would be to everybody
+    if (ids.length) io.to(ids).emit(event, { ...data, code: e.code }); // to nobody would be to everybody
   }
 
   function members(e: Entry): PublicMember[] {
@@ -240,7 +241,7 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
     return members(e).find((m) => m.isHost);
   }
 
-  function tellHost(e: Entry, event: string, data: unknown): void {
+  function tellHost(e: Entry, event: string, data: object): void {
     const host = hostOf(e);
     if (host) tell(e, host.id, event, data);
   }
@@ -533,7 +534,7 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
     'party:start': (socket) => asHost(socket, (e, s) => {
       if (e.room.status === 'started') return { ok: true }; // an answer that was lost
       if (!enter(e, (room) => room.start(s.memberId))) return no('invalid');
-      tell(e, 'all', 'party:started', { code: e.code });
+      tell(e, 'all', 'party:started', {});
       return { ok: true };
     }),
 
@@ -582,7 +583,6 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
       if (code !== undefined || token !== undefined) {
         return isCode(code) && typeof token === 'string' ? leaveByToken(socket, code, token) : no('invalid');
       }
-      cancelKnock(socket.id);
       leave(socket.id);
       return { ok: true };
     },
@@ -623,7 +623,6 @@ export function attachParty(io: Server, o: PartyOptions): { rooms: Map<string, P
     if (!e) return { ok: true };
     const memberId = e.tokens.get(token);
     if (isStale(socket, e, memberId)) return no('stale');
-    if (knocks.ofSocket(socket.id)?.code === e.code) cancelKnock(socket.id);
     if (memberId === undefined) return { ok: true };
     const holder = members(e).find((m) => m.id === memberId)?.socketId;
     claims.spend(token);

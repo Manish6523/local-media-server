@@ -248,7 +248,7 @@ describe('claims on a seat', { concurrency: 8 }, () => {
     assert.equal((await late.ask('party:chat', { text: 'x' })).ok, true);
   });
 
-  on('a leave by name does not cancel a knock at another door, and a refused one cancels nothing', async (s) => {
+  on('a leave cancels no knock, whatever it names', async (s) => {
     const { host, guest, code } = await party(s, { started: true });
     const other1 = await party(s, { guests: 0 });
     const c = await s.client();
@@ -257,12 +257,13 @@ describe('claims on a seat', { concurrency: 8 }, () => {
     await newer.join(other1.code, 'Newer');
     assert.equal((await c.ask('party:leave', { code: other1.code, token: newer.token })).error, 'stale');
     assert.equal((await c.ask('party:leave', { code })).error, 'invalid');
-    assert.equal((await c.ask('party:leave', { code: other1.code, token: 'nonsense' })).ok, true);
-    assert.equal((await c.ask('party:leave', { code: other1.code, token: other1.host.token })).ok, true);
+    for (const p of [{ code: other1.code, token: 'nonsense' }, { code: other1.code, token: other1.host.token }, { code, token: 'nonsense' }, { code, token: guest.token }, undefined]) {
+      assert.equal((await c.ask('party:leave', ...(p ? [p] : []))).ok, true);
+    }
     await sleep(50);
     assert.equal(host.got('party:joinCancelled').length, 0);
-    assert.equal((await c.ask('party:leave', { code, token: guest.token })).ok, true, 'the party it knocks at');
-    await host.receive('party:joinCancelled');
+    await host.ask('party:approve', { requestId: (await host.receive('party:joinRequested')).requestId });
+    await c.receive('party:approved');
   });
 
   on('a guest let go from a full lobby gets a new seat by joining again; not if it had used its seat', async (s) => {

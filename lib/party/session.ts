@@ -21,7 +21,9 @@ export interface SessionState {
   requests: JoinRequest[];
   /** Knocking. */
   pending: boolean;
-  ended: null | 'ended' | 'noSeat' | 'replaced' | 'update' | 'declined' | 'timeout';
+  ended: null | 'ended' | 'noSeat' | 'replaced' | 'update' | 'declined' | 'timeout' | 'full' | 'busy';
+  /** What the last action was refused for, until the next one. */
+  notice: string | null;
   timeline: Timeline | null;
 }
 
@@ -55,6 +57,8 @@ interface Intent {
   wasSent: boolean;
   retried: boolean;
   renewed: boolean;
+  /** The seat of this party that is already there is asked for first. */
+  resuming: boolean;
   /** Set while knocking. The caller has its answer by then. */
   knock: { requestId: unknown } | null;
   promise: Promise<Ack>;
@@ -67,7 +71,10 @@ interface Order { id: string; command: Command | null; at: Moment }
 /** A question that any connection may ask. */
 interface Question { event: string; payload: object; since: Moment; sent: boolean; resolve(ack: Ack): void }
 
-interface Leaving { code: string; token: string; tries: number; sent: boolean; at: Moment | null }
+interface Leaving { code: string; token: string; since: Moment; sent: boolean; at: Moment | null }
+
+/** Every push says which party it is of. */
+interface Push { code: string }
 
 interface Snapshot { timelines: Timeline[]; members: PublicMember[]; isHost: boolean; status: string; requests: JoinRequest[] }
 
@@ -82,13 +89,16 @@ const CHAT_LENGTH = 200;
 const STALE_TRIES = 3;
 const STALE_DELAY = 1000;
 const RETRY_DELAY = 1000;
-const LEAVE_TRIES = 3;
+/** The server lets go of an absent member after as long. */
+const LEAVE_LIMIT = 30_000;
+/** For what arrived during a gap to be read. */
+const GRACE = 100;
 
 const no = (error: string): Ack => ({ ok: false, error });
 
 const isSeek = (o: Order) => o.command?.type === 'seek';
 
-const noRoomState = () => ({ room: null, members: [], messages: [], requests: [], timeline: null });
+const noRoomState = () => ({ room: null, members: [], messages: [], requests: [], timeline: null, notice: null });
 
 export class PartySession {
   /** Timelines of the seat's room. Empty without a seat. */
@@ -116,6 +126,8 @@ export class PartySession {
   private unconfirmedSince: Moment | null = null;
   private resuming = false;
   private resumeAt: Moment | null = null;
+  /** The resume under way was sent before something that it cannot tell of. */
+  private owed = false;
   private staleTries = 0;
   private reconnectAt: Moment | null = null;
   /** Last timeline, seat or resume reply. */
@@ -138,7 +150,7 @@ export class PartySession {
   private stopPings: (() => void) | null = null;
   private pingedAt = -Infinity;
   private tickedAt: Moment | null = null;
-  private wasLate = false;
+  private lateAt: Moment | null = null;
 
   constructor(private readonly o: SessionOptions) {
     this.heardAt = this.moment();
@@ -169,7 +181,8 @@ export class PartySession {
   /** The player must not go on by itself. */
   mustPause(): boolean {
     if (this.state.ended !== null || !this.seat || !this.state.room) return true;
-    return this.unconfirmedSince !== null && this.since(this.unconfirmedSince) > COAST_LIMIT;
+    if (this.unconfirmedSince) return this.since(this.unconfirmedSince) > COAST_LIMIT;
+    return this.since(this.heardAt) > OFFLINE_AFTER + COAST_LIMIT; // no tick has noticed
   }
 
   /** Connects when it has not yet. Send nothing on it: it would not know what must come first. */
@@ -183,20 +196,26 @@ export class PartySession {
         this.downAt ??= this.moment();
         this.update({});
       });
-      io.on('party:timeline', (t: Timeline) => this.onTimeline(t));
-      io.on('party:members', (list: PublicMember[]) => this.onMembers(list));
-      io.on('party:message', (m: ChatMessage) => {
-        if (this.isLive()) this.update({ messages: merged(this.state.messages, [m]) });
+      io.on('party:timeline', ({ code, ...t }: Timeline & Push) => this.onTimeline(code, t));
+      io.on('party:members', ({ code, members }: { members: PublicMember[] } & Push) => {
+        if (this.isHere(code)) this.onMembers(members);
       });
-      io.on('party:joinRequested', (r: JoinRequest) => this.onRequested(r));
-      io.on('party:joinCancelled', (r: { requestId: string }) => this.dropRequest(r.requestId));
-      io.on('party:started', ({ code }: { code: string }) => {
-        if (this.isLive() && this.seat?.code === code && this.state.room) this.update({ room: { ...this.state.room, status: 'started' } });
+      io.on('party:message', ({ code, ...m }: ChatMessage & Push) => {
+        if (this.isHere(code)) this.update({ messages: merged(this.state.messages, [m]) });
       });
-      io.on('party:ended', ({ code }: { code: string }) => {
+      io.on('party:joinRequested', ({ code, ...r }: JoinRequest & Push) => {
+        if (this.isHere(code)) this.onRequested(r);
+      });
+      io.on('party:joinCancelled', ({ code, requestId }: { requestId: string } & Push) => {
+        if (this.isHere(code)) this.dropRequest(requestId);
+      });
+      io.on('party:started', ({ code }: Push) => {
+        if (this.isHere(code) && this.state.room) this.update({ room: { ...this.state.room, status: 'started' } });
+      });
+      io.on('party:ended', ({ code }: Push) => {
         if (this.seat?.code === code) this.end('ended');
       });
-      io.on('party:replaced', ({ code }: { code: string }) => {
+      io.on('party:replaced', ({ code }: Push) => {
         if (this.seat?.code === code) this.replaced();
       });
       io.on('party:approved', (ack: Ack) => this.onApproved(ack));
@@ -205,34 +224,33 @@ export class PartySession {
     return this.io;
   }
 
-  // ---- what the page asks for
+  // ---- what the page asks for. A wish to be in a party replaces the one before.
 
   create(mediaId: number, name: string, startPosition: number): Promise<Ack> {
     return this.want('create', { mediaId, name, startPosition });
   }
 
-  /** 'pending' is an answer too: the host decides, and the rest is in the state. */
+  /**
+   * 'pending' is an answer too: the host decides, and the rest is in the state. With a seat in that party, or its
+   * token, it is that seat; a new one only once the server says that there is none.
+   */
   join(code: string, name: string): Promise<Ack> {
     return this.want('join', { code: tidy(code), name });
   }
 
-  /** With the stored token. It goes on trying after an answer of 'timeout' or 'offline'. */
+  /** With the stored token; without one it changes nothing. It goes on trying after an answer of 'timeout' or 'offline'. */
   resume(rawCode: string): Promise<Ack> {
+    this.act();
     const code = tidy(rawCode);
-    if (this.seat?.code !== code) {
-      const saved = this.load();
-      if (!saved || saved.code !== code) return Promise.resolve(no('noSeat'));
-      this.clearSeat();
-      this.seat = saved;
-      this.unconfirmedSince = this.moment();
-      this.update({ ...noRoomState(), ended: null });
-    }
+    if (!this.hasToken(code)) return Promise.resolve(no('noSeat'));
+    if (!this.intent?.resuming || this.intent.payload.code !== code) this.cancelIntent(this.seat?.code === code);
+    this.cancelWaiters(code);
+    this.adopt(code);
     if (this.confirmed) return Promise.resolve({ ok: true, ...this.seat });
     return new Promise((resolve) => {
       this.waiters.push({ code, since: this.moment(), resolve });
-      this.staleTries = 0;
       this.wake();
-      if (this.up) this.sendResume();
+      this.sendResume();
     });
   }
 
@@ -245,10 +263,12 @@ export class PartySession {
   }
 
   start(): void {
+    this.act();
     this.order(null);
   }
 
   command(c: Command): void {
+    this.act();
     this.order(c);
   }
 
@@ -258,10 +278,14 @@ export class PartySession {
     if (this.isLive()) this.send('party:report', rtt === null ? r : { ...r, rtt }, true);
   }
 
-  /** False: not sent, and it will not be. */
-  chat(text: string): boolean {
+  /** Whether the server has it. Not sent later: what is false is to be said again. */
+  chat(text: string): Promise<boolean> {
+    this.act();
     const clean = text.trim();
-    return clean !== '' && clean.length <= CHAT_LENGTH && this.isLive() && this.send('party:chat', { text: clean });
+    if (!clean || clean.length > CHAT_LENGTH || !this.isLive()) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      if (!this.ask('party:chat', { text: clean }, (ack) => resolve(ack?.ok === true))) resolve(false);
+    });
   }
 
   approve(requestId: string): void {
@@ -273,17 +297,14 @@ export class PartySession {
   }
 
   handOver(memberId: string): void {
+    this.act();
     if (this.isLive()) this.send('party:handOver', { memberId });
   }
 
   /** Nothing is wanted any more; a seat that is given all the same is given back. */
   cancelJoin(): void {
-    const { intent } = this;
-    if (!intent) return;
-    this.dropIntent(no('cancelled'));
-    // While down the server cancels it by itself.
-    if (intent.wasSent && this.up) this.send('party:cancelJoin', {});
-    this.catchUp();
+    this.act();
+    this.cancelIntent(true);
   }
 
   leave(): void {
@@ -291,8 +312,8 @@ export class PartySession {
     if (seat) this.forget();
     this.dropSeat({ ended: null });
     if (seat) this.giveBack(seat);
-    this.answerWaiters(no('cancelled'));
-    this.cancelJoin();
+    this.cancelWaiters();
+    this.cancelIntent(false);
   }
 
   /** Every 250 ms, before anything that uses serverNow(). */
@@ -304,9 +325,12 @@ export class PartySession {
     this.checkClock();
     if (this.up && !this.pingsLeft && now.mono - this.pingedAt >= CLOCK_PING_INTERVAL) this.sendPing();
     this.tickWaits();
-    // After a gap what has arrived meanwhile comes first; the next tick judges, however late.
-    this.wasLate = gap > CLOCK_MONO_GAP && !this.wasLate;
-    if (!this.wasLate) this.tickConnection();
+    // After a gap what has arrived meanwhile comes first; a later tick judges, however late.
+    if (this.lateAt === null && gap > CLOCK_MONO_GAP) this.lateAt = now;
+    else if (this.lateAt === null || this.since(this.lateAt) >= GRACE) {
+      this.lateAt = null;
+      this.tickConnection();
+    }
     this.sendLeaving();
     this.pump();
   }
@@ -329,7 +353,7 @@ export class PartySession {
   }
 
   private onDisconnect(): void {
-    // Socket.IO would send these on the next connection before anything else.
+    // What it kept back because the ping is overdue, Socket.IO would send on the next connection before anything else.
     this.socket().sendBuffer.length = 0;
     this.up = false;
     this.closing = false;
@@ -354,9 +378,10 @@ export class PartySession {
     this.update({});
   }
 
-  private stop(): void {
+  private stop(why: string): void {
     this.stopped = true;
     this.socket().disconnect();
+    for (const q of this.questions) this.answer(q, no(why));
     this.update({});
   }
 
@@ -393,7 +418,10 @@ export class PartySession {
   /** What the caller waits for has an answer in time, connected or not. */
   private tickWaits(): void {
     const { intent } = this;
-    if (intent && !intent.knock && intent.waitingSince && this.since(intent.waitingSince) >= ACK_LIMIT) this.failIntent(intent, no('offline'));
+    if (intent && !intent.knock && intent.waitingSince && this.since(intent.waitingSince) >= ACK_LIMIT) {
+      if (intent.resuming) this.dropIntent(no(this.up ? 'timeout' : 'offline'));
+      else this.failIntent(intent, no('offline'));
+    }
     for (const q of this.questions.filter((x) => this.since(x.since) >= ACK_LIMIT)) this.answer(q, no('timeout'));
     for (const w of this.waiters.filter((x) => this.since(x.since) >= ACK_LIMIT)) {
       this.waiters = this.waiters.filter((x) => x !== w);
@@ -401,16 +429,14 @@ export class PartySession {
     }
   }
 
-  /** The only way out. False: it will not arrive. */
+  /** The only way out. False: not sent. */
   private send(event: string, payload: object, isVolatile = false, done?: (ack: Ack) => void): boolean {
     const { io } = this;
     if (!io?.connected || !this.up) return false;
     const args: unknown[] = done ? [payload, done] : [payload];
     if (isVolatile) io.volatile.emit(event, ...args);
     else io.emit(event, ...args);
-    if (!io.sendBuffer.length) return true;
-    io.sendBuffer.length = 0; // Socket.IO is about to drop the connection, and would send this first on the next
-    return false;
+    return true;
   }
 
   /** `done` is called once, with null when there is no answer within 8 s or on this connection. False: not sent. */
@@ -475,6 +501,10 @@ export class PartySession {
     return this.up && this.seat !== null && this.confirmed && !this.isAsking();
   }
 
+  private isHere(code: string): boolean {
+    return this.isLive() && this.seat?.code === code;
+  }
+
   private isAsking(): boolean {
     return this.intent !== null && this.intent.waitingSince === null && !this.intent.knock;
   }
@@ -483,13 +513,36 @@ export class PartySession {
     this.confirmed = false;
     this.resuming = false;
     this.resumeAt = null;
-    if (this.seat) this.unconfirmedSince ??= this.moment();
+    this.owed = false;
+    if (this.seat) this.unconfirmedSince ??= this.coastStart();
     this.recall();
   }
 
+  /** Now, or when it should have been noticed that nothing is heard any more. */
+  private coastStart(): Moment {
+    const now = this.moment();
+    return { mono: Math.min(now.mono, this.heardAt.mono + OFFLINE_AFTER), wall: Math.min(now.wall, this.heardAt.wall + OFFLINE_AFTER) };
+  }
+
+  private hasToken(code: string): boolean {
+    return this.seat?.code === code || this.load()?.code === code;
+  }
+
+  /** The seat with the stored token, if it is not this already. */
+  private adopt(code: string): void {
+    this.staleTries = 0;
+    if (this.seat?.code === code) return;
+    const saved = this.load();
+    this.clearSeat();
+    this.seat = saved;
+    this.unconfirmedSince = this.moment();
+    this.update({ ...noRoomState(), ended: null });
+  }
+
+  /** Not while a create or join is under way: it would take back what that gives. */
   private sendResume(): void {
     const { seat } = this;
-    if (!seat || this.resuming || this.reconnectAt) return;
+    if (!seat || !this.up || this.resuming || this.reconnectAt || this.isAsking()) return;
     this.unconfirm();
     this.resuming = this.ask('party:resume', { code: seat.code, token: seat.token }, (ack) => {
       if (this.seat !== seat) return;
@@ -501,9 +554,15 @@ export class PartySession {
 
   private onResumed(seat: Seat, ack: Ack): void {
     switch (ack.error) {
-      case undefined: this.take(ack); return;
+      case undefined:
+        if (this.owed) this.sendResume();
+        else this.take(ack);
+        return;
       case 'noRoom': this.end('ended', ack); return;
-      case 'noSeat': case 'invalid': this.end('noSeat', ack); return;
+      case 'noSeat': case 'invalid':
+        if (this.intent?.resuming) this.joinAnew(this.intent, ack);
+        else this.end('noSeat', ack);
+        return;
       case 'update': return;
       case 'stale':
         // A newer connection of this browser holds it. If that is a dead one of this page, the next is newer.
@@ -512,6 +571,15 @@ export class PartySession {
         return;
       default: this.resumeAt = this.moment(); // busy, or a fault: it may pass
     }
+  }
+
+  private joinAnew(intent: Intent, ack: Ack): void {
+    this.forget();
+    this.dropSeat({});
+    this.answerWaiters(ack);
+    intent.resuming = false;
+    intent.waitingSince = this.moment();
+    this.sendIntent(intent);
   }
 
   /** From a create, join, resume or approval. */
@@ -541,6 +609,7 @@ export class PartySession {
       timeline,
     });
     this.answerWaiters(ack);
+    this.endResuming(ack);
     this.pump();
   }
 
@@ -568,13 +637,15 @@ export class PartySession {
     this.forget();
     this.dropSeat({ ended: why });
     this.answerWaiters(ack);
+    this.endResuming(ack);
   }
 
   /** The seat and what is stored of it belong to a newer page now. */
   private replaced(ack: Ack = no('replaced')): void {
     this.dropSeat({ ended: 'replaced' });
     this.answerWaiters(ack);
-    if (!this.intent && !this.leaving.length) this.stop();
+    this.endResuming(ack);
+    if (!this.intent && !this.leaving.length) this.stop('replaced');
   }
 
   /** After a reload the stored token may still be good. */
@@ -583,7 +654,7 @@ export class PartySession {
     this.dropSeat({ ended: 'update' });
     this.answerWaiters(no('update'));
     this.dropIntent(no('update'));
-    this.stop();
+    this.stop('update');
   }
 
   private answerWaiters(ack: Ack): void {
@@ -592,11 +663,22 @@ export class PartySession {
     for (const w of waiters) w.resolve(ack);
   }
 
+  /** Who waits for this code, or for none, goes on waiting. */
+  private cancelWaiters(code?: string): void {
+    const others = this.waiters.filter((w) => w.code !== code);
+    this.waiters = this.waiters.filter((w) => w.code === code);
+    for (const w of others) w.resolve(no('cancelled'));
+  }
+
+  private endResuming(ack: Ack): void {
+    if (this.intent?.resuming) this.dropIntent(ack);
+  }
+
   // ---- giving seats back
 
   private giveBack({ code, token }: { code: string; token: string }): void {
     if (this.leaving.some((l) => l.token === token)) return;
-    this.leaving.push({ code, token, tries: 0, sent: false, at: null });
+    this.leaving.push({ code, token, since: this.moment(), sent: false, at: null });
     this.sendLeaving();
   }
 
@@ -607,13 +689,12 @@ export class PartySession {
     for (const l of [...this.leaving]) {
       if (l.sent || l.code === joining || (l.at && this.since(l.at) < RETRY_DELAY)) continue;
       const drop = () => { this.leaving = this.leaving.filter((x) => x !== l); };
-      if (l.token === seat?.token || l.tries >= LEAVE_TRIES) { drop(); continue; }
+      if (l.token === seat?.token || this.since(l.since) >= LEAVE_LIMIT) { drop(); continue; }
       l.sent = this.ask('party:leave', { code: l.code, token: l.token }, (ack) => {
         l.sent = false;
         l.at = this.moment();
         if (ack && ack.error !== 'busy' && ack.error !== 'failed') drop(); // also when 'stale': a newer connection keeps it
       });
-      if (l.sent) l.tries++;
     }
   }
 
@@ -622,21 +703,31 @@ export class PartySession {
   private want(kind: Intent['kind'], payload: Intent['payload']): Promise<Ack> {
     const same = this.intent?.kind === kind && JSON.stringify(this.intent.payload) === JSON.stringify(payload) ? this.intent : null;
     if (same) return same.promise; // pressed twice
-    this.dropIntent(no('cancelled'));
+    this.act();
+    const { code } = payload;
+    const resuming = code !== undefined && this.hasToken(code);
+    this.cancelIntent(resuming && this.seat?.code === code);
+    this.cancelWaiters(code);
     let resolve!: Intent['resolve'];
     const promise = new Promise<Ack>((r) => { resolve = r; });
     const intent: Intent = {
-      kind, payload, id: randomId(), waitingSince: this.moment(), wasSent: false, retried: false, renewed: false, knock: null, promise, resolve,
+      kind, payload, id: randomId(), waitingSince: this.moment(), wasSent: false, retried: false, renewed: false, resuming, knock: null, promise, resolve,
     };
     this.intent = intent;
     this.update({ ended: null });
     this.wake();
-    this.sendIntent(intent);
+    if (resuming) {
+      this.adopt(code);
+      if (this.confirmed) this.endResuming({ ok: true, ...this.seat });
+      else this.sendResume();
+    } else {
+      this.sendIntent(intent);
+    }
     return promise;
   }
 
   private sendIntent(intent: Intent): void {
-    if (intent.waitingSince === null || !this.up) return;
+    if (intent.waitingSince === null || intent.resuming || !this.up) return;
     if (intent.wasSent && !intent.knock) {
       if (intent.retried) {
         this.failIntent(intent, no('offline'));
@@ -694,7 +785,7 @@ export class PartySession {
       intent.waitingSince = null;
       if (this.seat) this.forget(); // who knocks has given up the seat
       this.dropSeat({ pending: true });
-      this.answerWaiters(no('cancelled'));
+      this.cancelWaiters();
       intent.resolve(ack);
       this.sendLeaving();
       return;
@@ -703,14 +794,25 @@ export class PartySession {
   }
 
   private failIntent(intent: Intent, ack: Ack): void {
-    // Who knocks had the answer to the call before.
-    this.dropIntent(ack, intent.knock ? { ended: ack.error === 'noRoom' ? 'ended' : 'timeout' } : {});
+    const { error } = ack;
+    const ended = error === 'noRoom' ? 'ended' : error === 'full' || error === 'busy' ? error : 'timeout';
+    this.dropIntent(ack, intent.knock ? { ended } : {}); // who knocks had the answer to the call before
     this.catchUp();
   }
 
   /** What came for the seat there is while another was asked for has not been taken. */
   private catchUp(): void {
-    if (this.seat && this.up) this.sendResume();
+    if (this.resuming) this.owed = true;
+    else this.sendResume();
+  }
+
+  private cancelIntent(catchUp: boolean): void {
+    const { intent } = this;
+    if (!intent) return;
+    this.dropIntent(no('cancelled'));
+    if (!intent.wasSent || !this.up) return; // while down the server cancels it by itself
+    this.send('party:cancelJoin', {});
+    if (catchUp) this.catchUp();
   }
 
   private dropIntent(ack: Ack, patch: Partial<SessionState> = {}): void {
@@ -816,10 +918,11 @@ export class PartySession {
 
   // ---- what the server says
 
-  private onTimeline(t: Timeline): void {
-    this.heardAt = this.moment();
+  private onTimeline(code: string, t: Timeline): void {
     this.checkClock();
-    if (!this.isLive()) return; // the reply that confirms the seat has it, or it is of another room
+    if (this.seat?.code !== code) return;
+    this.heardAt = this.moment();
+    if (!this.isLive()) return; // the reply that confirms the seat has it
     if (this.clock.contradicts(this.o.mono(), t.serverTime)) this.resetClock();
     this.queue.accept(t);
     const timeline = this.queue.latest();
@@ -847,13 +950,21 @@ export class PartySession {
   }
 
   private answerRequest(event: string, requestId: string): void {
+    this.act();
+    const token = this.seat?.token;
     if (!this.isLive()) return;
     this.ask(event, { requestId }, (ack) => {
-      if (ack?.ok || ack?.error === 'noRequest') this.dropRequest(requestId);
+      if (!ack || this.seat?.token !== token) return;
+      if (ack.ok || ack.error === 'noRequest') this.dropRequest(requestId);
+      else this.update({ notice: ack.error ?? null });
     });
   }
 
   // ---- state
+
+  private act(): void {
+    this.update({ notice: null });
+  }
 
   private update(patch: Partial<SessionState>): void {
     const next = { ...this.state, ...patch, connection: this.connection() };
@@ -944,7 +1055,7 @@ let session: PartySession | null = null;
 export function getSession(): PartySession {
   if (session) return session;
   const s = new PartySession({
-    io: () => connect({ transports: ['websocket', 'polling'], auth: { protocol: PROTOCOL }, reconnectionDelay: 300, reconnectionDelayMax: 3000 }),
+    io: () => connect({ transports: ['websocket', 'polling'], auth: { protocol: PROTOCOL }, reconnectionDelay: 300, reconnectionDelayMax: 3000, timeout: 5000 }),
     storage: {
       getItem: (key) => sessionStorage.getItem(key),
       setItem: (key, value) => sessionStorage.setItem(key, value),

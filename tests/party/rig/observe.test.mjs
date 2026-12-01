@@ -70,7 +70,7 @@ test('the observer follows a real party, is nobody to wait for, and leaves', { t
   assert.deepEqual([t0.playing, t0.position, t0.mediaId], [false, 0, h.last['party:timeline'].mediaId]);
   await until(() => h.last['party:timeline'].duration > 0);
   assert.ok(Math.abs(h.last['party:timeline'].duration - 30) < 0.1, `ffprobe says ${h.last['party:timeline'].duration}`);
-  const listed = await until(() => h.last['party:members'].find((m) => m.name === 'Observer' && m.status === 'hidden'));
+  const listed = await until(() => h.last['party:members'].members.find((m) => m.name === 'Observer' && m.status === 'hidden'));
   assert.equal(listed.isHost, false);
 
   const pong = await h.ask('party:ping');
@@ -102,7 +102,7 @@ test('the observer follows a real party, is nobody to wait for, and leaves', { t
   assert.ok(Math.abs(watch.timeline().position - 30) < 0.1);
 
   await watch.close();
-  await until(() => !h.last['party:members'].some((m) => m.name === 'Observer'));
+  await until(() => !h.last['party:members'].members.some((m) => m.name === 'Observer'));
   assert.throws(() => watch.timeline());
 });
 

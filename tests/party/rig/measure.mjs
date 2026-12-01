@@ -117,8 +117,8 @@ export async function observe(origin, code, { name = 'Observer' } = {}) {
     });
   };
   const check = () => { if (failure) throw failure; };
-  const noteMembers = (list) => {
-    if (memberId !== null && list.some((m) => m.id === memberId && m.isHost)) failure ??= new Error('the observer was made host');
+  const noteMembers = (members) => {
+    if (memberId !== null && members.some((m) => m.id === memberId && m.isHost)) failure ??= new Error('the observer was made host');
   };
   const leave = async () => {
     timers.forEach(clearInterval);
@@ -131,7 +131,7 @@ export async function observe(origin, code, { name = 'Observer' } = {}) {
     for (let i = 0; i < 8; i++) await ping();
     if (!pings.length) throw new Error('the server does not answer party:ping');
     socket.on('party:timeline', accept);
-    socket.on('party:members', noteMembers);
+    socket.on('party:members', ({ members }) => noteMembers(members));
     const letIn = new Promise((resolve, reject) => {
       socket.once('party:approved', resolve);
       socket.once('party:declined', ({ reason }) => reject(new Error(`not let in: ${reason}`)));
