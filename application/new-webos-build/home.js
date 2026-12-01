@@ -3,7 +3,6 @@ class HomeView {
   constructor() {
     this.mediaItems = [];
     this.continueWatching = [];
-    this.recentlyAdded = [];
     this.favorites = [];
     this.currentHero = null;
     this.rotationTimer = null;
@@ -12,64 +11,45 @@ class HomeView {
 
   async init() {
     lucide.createIcons();
-    this.updateServerPillLabel();
-    await this.loadData();
+    if (!(await this.loadData())) return;
     window.nav.scan();
 
     const heroPlay = document.getElementById('hero-btn-play');
-    if (heroPlay) {
-      const idx = window.nav.elements.indexOf(heroPlay);
-      if (idx !== -1) window.nav.focus(idx);
-    } else {
-      window.nav.focus(0);
-    }
+    window.nav.focusElement(heroPlay);
 
     const sidebar = document.getElementById('sidebar-nav');
     if (sidebar) sidebar.classList.remove('sidebar-expanded');
     this.startAutoRotation();
   }
 
-  updateServerPillLabel() {
-    const label = document.getElementById('label-server-ip');
-    if (label) {
-      try {
-        const u = new URL(window.API.serverUrl);
-        label.innerText = `${u.hostname}:${u.port || '80'}`;
-      } catch {
-        label.innerText = window.API.serverUrl.replace(/^https?:\/\//, '');
-      }
-    }
-  }
-
   async loadData() {
     try {
       const feed = await window.API.getHomeFeed();
-      this.mediaItems = feed.media || [];
-      this.continueWatching = feed.continueWatching || [];
-      this.recentlyAdded = feed.recentlyAdded || [];
-      this.favorites = feed.favorites || [];
+      this.mediaItems = feed.media;
+      this.continueWatching = feed.continueWatching;
+      this.favorites = feed.favorites;
 
-      const featured = this.mediaItems.filter(m => m.backdrop && m.overview && m.available);
-      const rawPool = featured.length > 0 ? featured : this.mediaItems;
-      // Deduplicate by title so multi-episode shows don't skew random selection
-      const heroPool = Object.values(
-        rawPool.reduce((acc, item) => {
-          const key = (item.title || '').trim().toLowerCase();
-          if (key && !acc[key]) acc[key] = item;
-          return acc;
-        }, {})
-      );
-
+      const heroPool = this.heroPool();
       if (heroPool.length > 0) {
-        const randomIdx = Math.floor(Math.random() * heroPool.length);
-        this.renderHero(heroPool[randomIdx]);
+        this.renderHero(heroPool[Math.floor(Math.random() * heroPool.length)]);
+      } else {
+        document.getElementById('hero-title').innerText = 'Your library is empty';
+        document.getElementById('hero-overview').innerText = 'Add a media folder in Settings, then scan the library.';
       }
 
       this.renderRails();
       window.nav.scan();
+      return true;
     } catch (err) {
-      console.warn("Could not load library:", err);
+      window.UI.showLoadError(err);
+      return false;
     }
+  }
+
+  /** One entry per title (so long series don't dominate), preferring ones with artwork and a synopsis. */
+  heroPool() {
+    const featured = this.mediaItems.filter(m => m.backdrop && m.overview && m.available);
+    return window.UI.groupTitles(featured.length > 0 ? featured : this.mediaItems, this.mediaItems);
   }
 
   renderHero(item) {
@@ -154,11 +134,13 @@ class HomeView {
       updateFavUi(Boolean(item.is_favorite), false);
 
       favBtn.onclick = async () => {
-        const nextState = !Boolean(item.is_favorite);
+        const nextState = !item.is_favorite;
         item.is_favorite = nextState ? 1 : 0;
         updateFavUi(nextState, true);
         try {
-          await window.API.toggleFavorite(item.id, nextState);
+          await window.UI.setFavorite(item, this.mediaItems, nextState);
+          this.favorites = this.mediaItems.filter(m => m.is_favorite);
+          this.renderRails();
         } catch (err) {
           console.error('Hero favorite toggle failed:', err);
           item.is_favorite = nextState ? 0 : 1;
@@ -174,12 +156,7 @@ class HomeView {
     railsContainer.innerHTML = '';
 
     const movies = this.mediaItems.filter(m => m.type === "movie");
-    const shows = Object.values(
-      this.mediaItems.filter(m => m.type === "show").reduce((acc, show) => {
-        if (!acc[show.title]) acc[show.title] = show;
-        return acc;
-      }, {})
-    );
+    const shows = window.UI.groupTitles(this.mediaItems.filter(m => m.type === "show"));
 
     if (this.continueWatching.length > 0) {
       this.createRail(railsContainer, "Continue Watching", this.continueWatching, "landscape", true);
@@ -188,7 +165,7 @@ class HomeView {
       this.createRail(railsContainer, "TV Series", shows, "landscape", false);
     }
     if (this.favorites.length > 0) {
-      this.createRail(railsContainer, "Your Favorites", this.favorites, "poster", false);
+      this.createRail(railsContainer, "Your Favorites", window.UI.groupTitles(this.favorites, this.mediaItems), "poster", false);
     }
 
     const genres = ["Action", "Sci-Fi", "Comedy", "Drama", "Crime", "Animation"];
@@ -230,9 +207,7 @@ class HomeView {
       card.href = `detail.html?id=${item.id}`;
       card.className = `media-card focusable shrink-0 relative rounded-2xl glass-panel border border-white/10 ${widthClass}`;
 
-      const imgSrc = isLandscape
-        ? (item.backdrop || item.poster ? window.API.resolveUrl(item.backdrop || item.poster) : '')
-        : (item.poster ? window.API.resolveUrl(item.poster) : '');
+      const imgSrc = window.UI.image(isLandscape ? item.backdrop || item.poster : item.poster);
 
       let progressHtml = '';
       if (showProgress && item.watch_progress && item.runtime) {
@@ -246,10 +221,10 @@ class HomeView {
 
       card.innerHTML = `
         <div class="w-full h-full rounded-2xl overflow-hidden relative">
-          <img src="${imgSrc}" alt="${item.title}" class="w-full h-full object-cover object-top" loading="lazy">
+          <img src="${imgSrc}" alt="${window.UI.escape(item.title)}" class="w-full h-full object-cover object-top" loading="lazy">
           <div class="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-3.5">
-            <span class="text-xs sm:text-sm font-bold text-white truncate drop-shadow">${item.title}</span>
-            <span class="text-[10px] sm:text-[11px] text-white/70 font-mono drop-shadow">${item.year || (item.season ? 'Season ' + item.season : 'Movie')}</span>
+            <span class="text-xs sm:text-sm font-bold text-white truncate drop-shadow">${window.UI.escape(item.title)}</span>
+            <span class="text-[10px] sm:text-[11px] text-white/70 font-mono drop-shadow">${window.UI.escape(item.year || (item.season ? 'Season ' + item.season : 'Movie'))}</span>
           </div>
           ${progressHtml}
         </div>
@@ -265,19 +240,8 @@ class HomeView {
     if (this.rotationTimer) clearInterval(this.rotationTimer);
     if (localStorage.getItem('vidlock_auto_rotate') === 'false') return;
     this.rotationTimer = setInterval(() => {
-      const rawPool = this.mediaItems.filter(m => m.backdrop && m.overview && m.available);
-      const uniquePool = Object.values(
-        rawPool.reduce((acc, item) => {
-          const key = (item.title || '').trim().toLowerCase();
-          if (key && !acc[key]) acc[key] = item;
-          return acc;
-        }, {})
-      ).filter(m => !this.currentHero || m.title !== this.currentHero.title);
-
-      if (uniquePool.length > 0) {
-        const nextIdx = Math.floor(Math.random() * uniquePool.length);
-        this.renderHero(uniquePool[nextIdx]);
-      }
+      const pool = this.heroPool().filter(m => !this.currentHero || m.title !== this.currentHero.title);
+      if (pool.length > 0) this.renderHero(pool[Math.floor(Math.random() * pool.length)]);
     }, 14000);
   }
 }

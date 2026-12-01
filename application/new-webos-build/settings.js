@@ -13,7 +13,7 @@ class SettingsView {
 
     const inputIp = document.getElementById('input-server-ip');
     if (inputIp) inputIp.value = window.API.serverUrl;
-    this.updateSidebarIp();
+    window.onTVBack = () => this.closeFolderBrowser();
 
     this.bindServerControls();
     this.bindPreferenceToggles();
@@ -31,23 +31,23 @@ class SettingsView {
     }
   }
 
-  updateSidebarIp() {
-    const label = document.getElementById('label-server-ip');
-    if (label && window.API) {
-      label.innerText = window.API.serverUrl.replace(/^https?:\/\//, '');
-    }
+  /** Handles the remote Back key; false lets the default navigation happen. */
+  closeFolderBrowser() {
+    const panel = document.getElementById('folder-browser-panel');
+    if (panel.classList.contains('hidden')) return false;
+    panel.classList.add('hidden');
+    window.nav.scan();
+    window.nav.focusElement(document.getElementById('btn-toggle-folder-browser'));
+    return true;
   }
 
   setConnectionBadge(ok, text) {
     const dot = document.getElementById('conn-dot');
-    const sidebarDot = document.getElementById('sidebar-status-dot');
     const label = document.getElementById('conn-text');
     if (dot) {
       dot.className = `w-2 h-2 rounded-full ${ok ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-rose-400'}`;
     }
-    if (sidebarDot) {
-      sidebarDot.className = `w-2.5 h-2.5 rounded-full ${ok ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,1)]' : 'bg-rose-400'}`;
-    }
+    window.Sidebar.setStatus(ok);
     if (label) label.innerText = text;
   }
 
@@ -66,10 +66,16 @@ class SettingsView {
       // System Info
       if (sysInfo) {
         document.getElementById('sys-platform').innerText = `${sysInfo.type || sysInfo.platform || 'Unknown'} (${sysInfo.release || ''})`;
-        document.getElementById('sys-gpu').innerText = sysInfo.gpu?.label || 'CPU Software';
-        document.getElementById('sys-encoder').innerText = sysInfo.gpu?.encoder || 'libx264';
+        const gpu = sysInfo.gpu || {};
+        document.getElementById('sys-gpu').innerText = gpu.label || 'CPU Software';
+        document.getElementById('sys-encoder').innerText = gpu.encoder || 'libx264';
         document.getElementById('sys-version').innerText = `v${sysInfo.version || '0.1.0'}`;
       }
+
+      // Drive letters only exist on a Windows host
+      ['fb-btn-drive-c', 'fb-btn-drive-d'].forEach(id => {
+        document.getElementById(id).classList.toggle('hidden', !(sysInfo && sysInfo.platform === 'win32'));
+      });
 
       // Config
       this.config = config || {};
@@ -115,7 +121,7 @@ class SettingsView {
   }
 
   getSavedServers() {
-    const defaults = ['http://10.253.193.203:2886', 'http://localhost:2886'];
+    const defaults = [window.API.DEFAULT_SERVER_URL, 'http://localhost:2886'];
     try {
       const raw = JSON.parse(localStorage.getItem('vidlock_saved_servers') || '[]');
       const merged = [...defaults];
@@ -125,7 +131,7 @@ class SettingsView {
           if (clean && !merged.includes(clean)) merged.push(clean);
         });
       }
-      if (window.API?.serverUrl && !merged.includes(window.API.serverUrl)) {
+      if (window.API.serverUrl && !merged.includes(window.API.serverUrl)) {
         merged.push(window.API.serverUrl);
       }
       return merged;
@@ -162,10 +168,8 @@ class SettingsView {
           ? 'bg-white/25 border border-white/50 text-white font-semibold'
           : 'apple-glass text-white/85 hover:text-white'
       }`;
-      const shortLabel = url === 'http://10.253.193.203:2886'
-        ? 'Wi-Fi (10.253.193.203)'
-        : url.replace(/^https?:\/\//, '');
-      btn.innerText = shortLabel;
+      const host = url.replace(/^https?:\/\//, '');
+      btn.innerText = url === window.API.DEFAULT_SERVER_URL ? `Wi-Fi (${host.split(':')[0]})` : host;
       btn.onclick = () => {
         if (inputIp) inputIp.value = url;
         if (statusMsg) statusMsg.innerText = 'Preset selected — click Test or Save';
@@ -195,11 +199,11 @@ class SettingsView {
         statusMsg.innerText = 'Testing connection...';
         const t0 = performance.now();
         try {
-          const res = await fetch(`${testUrl}/api/system-info`, { cache: 'no-store' });
+          await window.API.request(`${testUrl}/api/system-info`, {}, res => res.json());
           const ms = Math.round(performance.now() - t0);
-          statusMsg.innerText = res.ok ? `✓ Connected (${ms}ms)` : `✗ HTTP ${res.status}`;
-        } catch {
-          statusMsg.innerText = '✗ Could not reach server';
+          statusMsg.innerText = `✓ Connected (${ms}ms)`;
+        } catch (err) {
+          statusMsg.innerText = /^HTTP /.test(err.message) ? `✗ ${err.message}` : '✗ Could not reach server';
         }
       };
     }
@@ -210,7 +214,7 @@ class SettingsView {
         if (!newUrl) return;
         window.API.setServerUrl(newUrl);
         this.saveServerPreset(newUrl);
-        this.updateSidebarIp();
+        window.Sidebar.updateServerLabel();
         statusMsg.innerText = 'Saved! Reloading server info...';
         await this.loadServerData();
         statusMsg.innerText = '✓ Connected and saved';
@@ -287,7 +291,7 @@ class SettingsView {
           if (inputIp) inputIp.value = found;
           window.API.setServerUrl(found);
           this.saveServerPreset(found);
-          this.updateSidebarIp();
+          window.Sidebar.updateServerLabel();
           await this.loadServerData();
           if (statusMsg) statusMsg.innerText = `✓ Auto-detected ${found}`;
           return;
@@ -311,7 +315,7 @@ class SettingsView {
             if (inputIp) inputIp.value = hit;
             window.API.setServerUrl(hit);
             this.saveServerPreset(hit);
-            this.updateSidebarIp();
+            window.Sidebar.updateServerLabel();
             await this.loadServerData();
             if (statusMsg) statusMsg.innerText = `✓ Found server at ${hit}`;
             return;
@@ -386,7 +390,7 @@ class SettingsView {
       const row = document.createElement('div');
       row.className = 'flex items-center justify-between gap-2 bg-black/30 rounded-xl px-3 py-2.5 border border-white/10';
       row.innerHTML = `
-        <span class="text-xs font-mono text-white/85 truncate">${folderPath}</span>
+        <span class="text-xs font-mono text-white/85 truncate">${window.UI.escape(folderPath)}</span>
         <button class="btn-remove-path focusable px-2.5 py-1 rounded-lg bg-white/10 hover:bg-rose-500/30 text-[11px] font-bold text-white/75 hover:text-white shrink-0" data-idx="${idx}">Remove</button>
       `;
       row.querySelector('.btn-remove-path').onclick = async () => {
@@ -477,7 +481,7 @@ class SettingsView {
         folders.forEach(folder => {
           const btn = document.createElement('button');
           btn.className = 'focusable w-full flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/10 text-left text-xs text-white/90';
-          btn.innerHTML = `<i data-lucide="folder" class="w-3.5 h-3.5 text-amber-300 shrink-0"></i><span class="truncate font-mono">${folder.name}</span>`;
+          btn.innerHTML = `<i data-lucide="folder" class="w-3.5 h-3.5 text-amber-300 shrink-0"></i><span class="truncate font-mono">${window.UI.escape(folder.name)}</span>`;
           btn.onclick = () => this.browseFolder(folder.path);
           listEl.appendChild(btn);
         });
@@ -515,45 +519,47 @@ class SettingsView {
         detailScan.classList.remove('hidden');
       }
 
-      const scanUrl = window.API.resolveUrl(`/api/scan?t=${Date.now()}`);
-      const es = new EventSource(scanUrl);
+      const es = new EventSource(window.API.resolveUrl(`/api/scan?t=${Date.now()}`));
+      let finished = false;
 
-      es.onmessage = async (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.progress !== undefined) {
-            txtScan.innerText = `Scanning... ${data.progress}%`;
-          }
-          if (data.message && detailScan) {
-            detailScan.innerText = data.message;
-          }
-          if (data.progress === 100 || data.done) {
-            es.close();
-            this.isScanning = false;
-            if (icon) icon.classList.remove('animate-spin');
-            txtScan.innerText = 'Scan Complete';
-            await this.loadServerData();
-            setTimeout(() => {
-              txtScan.innerText = 'Scan Library Now';
-              if (detailScan) detailScan.classList.add('hidden');
-            }, 2500);
-          }
-        } catch {
-          // Ignore malformed SSE chunks
-        }
-      };
-
-      es.onerror = async () => {
+      const finish = async (buttonText, detailText) => {
+        if (finished) return;
+        finished = true;
         es.close();
         this.isScanning = false;
         if (icon) icon.classList.remove('animate-spin');
-        txtScan.innerText = 'Scan Finished';
+        txtScan.innerText = buttonText;
+        if (detailScan && detailText) detailScan.innerText = detailText;
         await this.loadServerData();
         setTimeout(() => {
+          if (this.isScanning) return;
           txtScan.innerText = 'Scan Library Now';
           if (detailScan) detailScan.classList.add('hidden');
         }, 2500);
       };
+
+      es.onmessage = (event) => {
+        let data;
+        try {
+          data = JSON.parse(event.data);
+        } catch {
+          return; // Ignore malformed SSE chunks
+        }
+        if (data.error) {
+          finish('Scan Failed', String(data.error));
+          return;
+        }
+        if (data.progress !== undefined) {
+          txtScan.innerText = `Scanning... ${data.progress}%`;
+        }
+        if (data.message && detailScan) {
+          detailScan.innerText = data.message;
+        }
+        if (data.progress === 100 || data.done) finish('Scan Complete');
+      };
+
+      // The server reports completion before closing, so an error here means the scan was cut off
+      es.onerror = () => finish('Scan Failed', 'Lost connection to the server during the scan');
     };
   }
 
@@ -561,9 +567,9 @@ class SettingsView {
     const btnReset = document.getElementById('btn-reset-defaults');
     if (!btnReset) return;
     btnReset.onclick = () => {
-      localStorage.removeItem('vidlock_server_ip');
-      localStorage.removeItem('vidlock_saved_servers');
-      localStorage.removeItem('vidlock_auto_rotate');
+      Object.keys(localStorage)
+        .filter(key => key.indexOf('vidlock_') === 0)
+        .forEach(key => localStorage.removeItem(key));
       window.location.reload();
     };
   }

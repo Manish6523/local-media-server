@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <title>VidLock — Player</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <script src="vendor/tailwindcss.js"></script>
   <script src="vendor/lucide.min.js"></script>
   <script src="vendor/hls.min.js"></script>
   <script src="vendor/gsap.min.js"></script>
+  <link rel="stylesheet" href="vendor/fonts.css">
   <link rel="stylesheet" href="styles.css">
   <style>
     .player-glass {
@@ -46,6 +46,8 @@
       color: #ffffff;
     }
   </style>
+  <!-- Compiled by application/new-webos-tools (npm run build:css). Keep it last. -->
+  <link rel="stylesheet" href="vendor/tailwind.css">
 </head>
 <body class="bg-black text-white w-full h-screen overflow-hidden relative select-none">
 
@@ -199,7 +201,9 @@
   </div>
 
   <script src="api.js"></script>
+  <script src="shared.js"></script>
   <script src="nav.js"></script>
+  <script src="compat.js"></script>
   <script src="player.js"></script>
 </body>
 </html>
