@@ -234,9 +234,11 @@ test('PC: 0.04 nothing; 0.2 changes rate on the third check; back to 1 under 0.0
     await w.checkAt(0.2 * sign);
     assert.deepEqual(w.rates(), [1 + 0.05 * sign]);
     await w.checkAt(0.12 * sign);
+    near(w.player.rate, 1 + 0.05 * sign, 1e-6);
+    await w.checkAt(0.06 * sign);
     near(w.player.rate, 1 + 0.03 * sign, 1e-6);
     await w.checkAt(0.04 * sign);
-    near(w.player.rate, 1 + 0.01 * sign, 1e-6);
+    near(w.player.rate, 1 + 0.02 * sign, 1e-6);
     await w.checkAt(0.029 * sign);
     assert.equal(w.player.rate, 1);
     assert.deepEqual(w.player.of('seek', 'pause', 'play'), []);
@@ -357,9 +359,9 @@ test('PC: what a jump leaves within 0.5 s is finished by rate, with no second ju
 
 test('PC: long steering with uneven checks ends once, within 0.05 s, and never goes past that', async () => {
   for (let seed = 1; seed <= 20; seed++) {
-    for (const d of [0.49, 0.3, -0.3, -0.49, 0.95, -0.95]) {
+    for (const d of [0.49, 0.3, -0.3, -0.49, 0.95, -0.95]) for (const late of [400, 900]) { // up to 250 and 1000 ms between checks
       const next = random(seed);
-      const w = await playing({ checks: true, phase: seed * 11, jitter: () => Math.round(next() * 400 - 150) });
+      const w = await playing({ checks: true, phase: seed * 11, jitter: () => Math.round(next() * late - 150) });
       if (Math.abs(d) > 0.5) while (w.seeks().length < 5) { w.driftTo(5); await w.advance(50); } // the next may follow after 16 s
       w.driftTo(d);
       w.player.clear();
@@ -374,6 +376,84 @@ test('PC: long steering with uneven checks ends once, within 0.05 s, and never g
       assert.equal(w.player.rate, 1);
       assert.deepEqual([...new Set(w.rates().filter((r) => r !== 1).map((r) => Math.sign(r - 1)))], [Math.sign(d)], 'one way only');
     }
+  }
+});
+
+test('PC: 0.45 s is within 0.1 s after 7.3 s: full speed down to 0.1 s', async () => {
+  for (const d of [0.45, -0.45]) {
+    const w = await playing({ checks: true });
+    w.driftTo(d);
+    await w.advance(8000);
+    assert.ok(Math.abs(w.error()) <= 0.1, `${w.error()}`);
+    assert.deepEqual(w.seeks(), []);
+  }
+});
+
+/** A film just opened, behind: what its first seek costs, and the others. */
+const opened = async (cold: number, warm: number, o: SetupOptions = {}) => {
+  let n = 0;
+  const w = setup({ checks: true, loaded: false, seekCost: () => (n++ ? warm : cold), playLatency: 50, ...o });
+  w.send({ playing: true, intent: true, position: 1000 });
+  await w.advance(500);
+  w.player.load();
+  return w;
+};
+
+test('the first seek after a load says nothing about the next: what it costs to open a film is not what a jump costs', async () => {
+  const w = await opened(650, 100);
+  await w.advance(6000);
+  const [, jump] = w.player.of('seek');
+  assert.equal(w.seeks().length, 2, 'it landed too far off and jumped once');
+  assert.ok(jump.value! - positionAt(w.queue.latest()!, SERVER + jump.at) < 0.2, `aimed ${jump.value! - positionAt(w.queue.latest()!, SERVER + jump.at)} ahead`);
+  await w.advance(1000);
+  near(w.error(), 0, 0.15);
+});
+
+test('what warm seeks cost is learned as ever, and cold ones know the cold ones', async () => {
+  const w = await opened(650, 300);
+  await w.advance(8000);
+  w.send({ playing: true, intent: true, position: 3000 });
+  near(w.seeks().at(-1)!, 3000.35, 0.06); // what the jump cost
+  await w.advance(8000);
+  Object.assign(w.player, { failed: () => true });
+  w.player.unload();
+  await w.advance(3000);
+  Object.assign(w.player, { failed: () => false });
+  w.player.load();
+  await w.advance(20);
+  const back = w.player.of('seek').at(-1)!;
+  near(back.value! - positionAt(w.queue.latest()!, SERVER + back.at), 0.7, 0.1, 'a lost film found again is opened anew');
+});
+
+test('a lost film found again, or another title, teaches warm seeks nothing', async () => {
+  for (const how of ['lost', 'title'] as const) {
+    let cost = 100;
+    const w = await playing({ checks: true, seekCost: () => cost, playLatency: 50 });
+    for (let i = 1; i <= 2; i++) { w.send({ playing: true, position: 1000 * i }); await w.advance(3000); }
+    cost = 900;
+    for (let i = 0; i < 5; i++) {
+      if (how === 'lost') {
+        Object.assign(w.player, { failed: () => true });
+        w.player.unload();
+        await w.advance(1000);
+        Object.assign(w.player, { failed: () => false });
+      } else {
+        w.player.id++;
+        w.player.unload();
+        w.send({ mediaId: w.player.id, playing: true, position: 500 });
+        await w.advance(500);
+      }
+      w.player.load();
+      await w.advance(20);
+      if (i === 0 && how === 'lost') {
+        const { at, value } = w.player.of('seek').at(-1)!;
+        near(value! - positionAt(w.queue.latest()!, SERVER + at), 0.15, 0.06, 'the first one expects at least what a warm one costs');
+      }
+      await w.advance(1080); // landed, and no time for a jump
+    }
+    cost = 100;
+    w.send({ playing: true, position: 5000 });
+    assert.ok(w.seeks().at(-1)! - 5000 < 0.3, `${how}: ${w.seeks().at(-1)}`);
   }
 });
 
@@ -683,12 +763,15 @@ test('seek cost: median of the last 5, at most 8 s each, only for seeks while th
     w.send({ position: to });
     await w.advance(cost + 1);
   };
+  await seekFor(1, 3900); // the first after a load is another matter
   for (const [i, cost] of [7000, 7000, 400, 100, 6000, 300, 5000].entries()) await seekFor(cost, 4000 + i * 100);
-  assert.deepEqual(w.seeks(), [4000, 4100, 4200, 4300, 4400, 4500, 4600]);
+  assert.deepEqual(w.seeks(), [3900, 4000, 4100, 4200, 4300, 4400, 4500, 4600]);
   w.send({ playing: true, position: 5000 });
   near(w.seeks().at(-1)!, 5000.4, 0.001);
 
   const even = setup({ position: 0, checks: true });
+  even.send({ position: 50 });
+  await even.advance(400);
   even.player.seekCost = 300;
   even.send({ position: 100 });
   await even.advance(400);
@@ -1731,7 +1814,10 @@ test('I5: a start that stalled, or across a gap over 2 s, is not learned from', 
 });
 
 test('I5: a seek of more than 8 s counts as 8 s, and one landing a little off counts', async () => {
-  const w = setup({ position: 0, seekCost: 20_000, seekKeepsData: true });
+  const w = setup({ position: 0, seekKeepsData: true });
+  w.send({ position: 50 }); // the first after a load is another matter
+  await w.checked(500);
+  w.player.seekCost = 20_000;
   let buffered = 0;
   w.player.buffered = () => (buffered += 0.01); // it is getting somewhere, so it is left alone
   w.send({ position: 100 });
@@ -1740,6 +1826,8 @@ test('I5: a seek of more than 8 s counts as 8 s, and one landing a little off co
   near(w.seeks().at(-1)!, 5008, 0.001);
 
   const off = setup({ position: 0, seekCost: 700, seekError: 0.1 });
+  off.send({ position: 50 });
+  await off.checked(1000);
   off.send({ position: 100 });
   await off.checked(1000);
   off.send({ playing: true, position: 5000 });

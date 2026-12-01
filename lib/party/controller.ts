@@ -118,7 +118,7 @@ export class SyncController {
   private rate = 1;
   private rateEnd: unknown = null;
 
-  private seek: { to: number; at: number; cost: number; clean: boolean } | null = null;
+  private seek: { to: number; at: number; cost: number; clean: boolean; cold: boolean } | null = null;
   private starting: { at: number; position: number; clean: boolean; cost: Cost } | null = null;
   /**
    * On the way to what one of these cost: from `at`, when it would have played from `position` had it cost nothing.
@@ -127,8 +127,11 @@ export class SyncController {
   private settling: { cost: Cost; at: number; position: number; from: number; until: number | null } | null = null;
   /** Sought or loaded since it last played. */
   private fresh = true;
+  /** Neither sought nor played since it loaded: the next seek also opens the film, which a later one does not. */
+  private cold = true;
   private stuck: { what: object | 'stall'; since: number; position: number; loaded: number } | null = null;
   private readonly seekCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
+  private readonly coldSeekCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
   /** From the picture being there until it runs, when it was to play on. */
   private readonly resumeCost = new Cost(SEEK_COST_MAX, SEEK_COST_MAX);
   private readonly playCost = new Cost(Infinity, PLAY_COST_MAX);
@@ -404,7 +407,7 @@ export class SyncController {
 
   /** Steers until a check renews it, or the difference is made up. */
   private adjustRate(d: number): void {
-    const rate = 1 + Math.min(RATE_MAX, Math.max(-RATE_MAX, d / 4));
+    const rate = 1 + Math.min(RATE_MAX, Math.max(-RATE_MAX, d / 2));
     if (this.rate === 1 || Math.abs(rate - this.rate) > RATE_STEP - EPSILON) this.setRate(rate);
     if (this.rate === 1) return;
     this.clear('rateEnd');
@@ -525,7 +528,7 @@ export class SyncController {
   private seekTo(target: Target): boolean {
     const { adapter, mono } = this.o;
     const to = this.aim(target);
-    const seek = { to, at: mono(), cost: this.cost(target), clean: !adapter.stalled() };
+    const seek = { to, at: mono(), cost: this.cost(target), clean: !adapter.stalled(), cold: this.cold };
     this.starting = this.settling = null;
     this.fresh = true;
     this.drifting.restart();
@@ -543,9 +546,10 @@ export class SyncController {
 
   private cost(target: Target): number {
     if (!target.play) return 0;
-    const { seekCost, freshCost, resumeCost } = this;
+    const { freshCost, resumeCost } = this;
     const then = this.o.adapter.paused() ? freshCost.value() : resumeCost.value(freshCost, GUESS_MAX);
-    return seekCost.value() + then;
+    const seek = this.cold ? this.coldSeekCost.value(this.seekCost) : this.seekCost.value();
+    return seek + then;
   }
 
   /** Without an example from a pause it starts at its moment, rather than too early by what a seek costs. */
@@ -590,6 +594,7 @@ export class SyncController {
     if (loaded && this.wasLost) this.foundAgain();
     if (loaded && !this.wasLoaded) this.fresh = true;
     if (loaded && !this.wasLoaded && !this.seek) { // loaded again: it may be anywhere
+      this.cold = true;
       this.tries = 0;
       if (this.rate !== 1 && !Number.isNaN(this.rate)) this.setRate(1);
     }
@@ -610,12 +615,13 @@ export class SyncController {
     const { seek } = this;
     if (!seek || !this.isLoaded() || adapter.seeking()) return;
     this.seek = null;
+    this.cold = false;
     const ahead = adapter.position() - seek.to;
     const playable = adapter.paused() ? 0 : (now - seek.at) / 1000;
     const isThere = ahead >= -LANDED && ahead <= LANDED + playable;
     if (!isThere || !seek.clean) return;
     const cost = Math.max(0, now - seek.at - (adapter.paused() ? 0 : Math.max(0, ahead) * 1000));
-    this.seekCost.learn(cost);
+    (seek.cold ? this.coldSeekCost : this.seekCost).learn(cost);
     if (adapter.paused()) return;
     this.settling = { cost: this.resumeCost, at: seek.at + cost, position: seek.to, from: adapter.position(), until: null };
   }
@@ -630,6 +636,7 @@ export class SyncController {
       this.settling = { cost: starting.cost, at: starting.at, position: starting.position, from: starting.position, until: null };
       this.observeSettling(now, false);
     }
+    if (moved > 0) this.cold = false;
     if (moved !== 0) this.starting = null;
   }
 
