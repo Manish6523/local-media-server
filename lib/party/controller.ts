@@ -95,8 +95,6 @@ const AHEAD_SEEKS = 1.5;
 const AHEAD_MARGIN = 200;
 const AHEAD_MIN = 600;
 const AHEAD_MAX = 3000;
-/** Examples of a warm seek after which a TV's jump is aimed by them, as a still picture while the others play is off too. */
-const KNOWN_SEEKS = 3;
 /** A newer rev that has the timeline there within this (s) at the same moment keeps the wait. */
 const AHEAD_SAME = 0.02;
 /** Adding up floats. */
@@ -408,8 +406,8 @@ export class SyncController {
   }
 
   /**
-   * Started when the timeline is at its place, less what starting costs. A seek not done by then and not loading is aimed
-   * once more; one that loads, or the second, is played on as it is, which then plays when it is done. A stall: as before. Null while it waits, else
+   * Started when the timeline is at its place, less what starting costs. A seek not done by then is aimed once more;
+   * the second is played on as it is, which then plays when it is done. A stall: as before. Null while it waits, else
    * whether it was placed.
    */
   private waitAhead(target: Target): boolean | null {
@@ -424,9 +422,7 @@ export class SyncController {
       return null;
     }
     const isThere = this.isLoaded() && !this.seek && !adapter.seeking();
-    // A seek still loading is let finish (another would start the loading over); one that shows nothing is aimed again.
-    const isLoading = this.seek !== null && this.stuck?.what === this.seek && this.stuck.since > this.seek.at;
-    if (!isThere && !isLoading && !ahead.again) {
+    if (!isThere && !ahead.again) {
       this.placeAhead(target, true);
       return null;
     }
@@ -517,9 +513,8 @@ export class SyncController {
       if (!this.seek && Math.abs(this.offBy(target)) <= PLACE_PLAYING) return false;
     } else if (adapter.stalled() && !adapter.isBuffered(this.aim(target))) return false;
     this.setRate(1);
-    // A film that plays is not cold any more, so a drift jump only ever knows warm costs.
-    const isKnown = !adapter.canChangeRate && this.seekCost.count() >= KNOWN_SEEKS;
-    if (!(isStuck || isKnown ? this.seekTo(target) : this.placeAhead(target))) return false;
+    // A TV's jump seeks and plays on, as a still picture while the others play is off too; a PC's waits ahead.
+    if (!(isStuck || !adapter.canChangeRate ? this.seekTo(target) : this.placeAhead(target))) return false;
     if (isStuck) this.drifting.escaped(now);
     else this.drifting.jumped(now);
     return true;

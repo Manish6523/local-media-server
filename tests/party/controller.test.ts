@@ -520,10 +520,10 @@ test('TV: 0.14 nothing; ahead 0.4 holds exactly 400 ms; ahead 1.2 and behind 0.4
 
   w = await playing({ canChangeRate: false });
   for (let i = 0; i < 3; i++) await w.checkAt(0.4);
-  assert.deepEqual(w.player.calls.map((c) => c.type), ['pause', 'seek'], 'a jump, waiting ahead');
+  assert.deepEqual(w.player.calls.map((c) => c.type), ['seek']);
   w = await playing({ canChangeRate: false });
   for (let i = 0; i < 3; i++) await w.checkAt(-1.2);
-  assert.deepEqual(w.player.calls.map((c) => c.type), ['pause', 'seek']);
+  assert.deepEqual(w.player.calls.map((c) => c.type), ['seek']);
 });
 
 test('TV: one correction per 5 s', async () => {
@@ -2404,9 +2404,7 @@ test('30 minutes on a PC: within 0.1 s from 5 s after each stall, under 1 seek a
 });
 
 // A slow TV has only jumps. Its first is made without knowing the cost, and the next may follow only 5 s later.
-// TODO(ruling R1): fails with worst 0.70 only during the first TV jumps, made before three warm seek costs are known, which
-// R1 keeps waiting ahead (a still picture of 0.6 s or more). Measurement and limits are BASE's; it reports, but is not counted.
-test('30 minutes on a TV: within 0.3 s for 95% of it', { todo: 'R1: first jumps with unknown costs wait ahead' }, async () => {
+test('30 minutes on a TV: within 0.3 s for 95% of it', async () => {
   for (const [seed, speedError] of [[3, 0.002], [4, -0.002]]) {
     const { worst, p95, seeks } = await simulate(seed, { speedError, canChangeRate: false });
     assert.ok(p95 <= 0.2 && worst <= 0.35, `worst ${worst}, p95 ${p95}`);
@@ -2511,23 +2509,6 @@ test('a seek slower than the lead is aimed once more, twice as far; slower again
   near(slow.error(), (5000 + 85) / 1000 - 2 * LEAD_FLOOR / 1000, 0.001, 'as a seek made then and played on: rate and jumps do the rest');
 });
 
-test('a seek that is still loading at its moment is let finish and played on; one that shows nothing is aimed again', async () => {
-  for (const isLoading of [true, false]) {
-    const w = setup({ checks: true, loaded: false, position: 0, seekCost: 900, playLatency: 85 });
-    let loaded = 0;
-    Object.assign(w.player, { progress: () => loaded });
-    w.clock.every(() => 100, () => { if (isLoading && w.player.seeking()) loaded += 0.1; });
-    w.send({ playing: true, intent: true, position: 1000 });
-    await w.advance(300);
-    w.player.load();
-    await w.advance(LEAD_FLOOR - 85);
-    assert.deepEqual(w.player.calls.map((c) => c.type), isLoading ? ['seek', 'play'] : ['seek', 'seek'], `${isLoading}`);
-    await w.advance(2000);
-    if (isLoading) assert.ok(w.error() > 0.2 && w.error() < 0.4 && w.seeks().length === 1, `late by what the seek took longer: ${w.error()}`);
-    else near(w.error(), 0, 0.001);
-  }
-});
-
 test('waiting ahead ends with a newer rev, mustPause, another film, a lost or unplayable film, another title and a stall; it stays paused; a rev that keeps its moment keeps it', async () => {
   const cases: [string, (w: Awaited<ReturnType<typeof joining>>) => void | Promise<void>, (w: Awaited<ReturnType<typeof joining>>) => void][] = [
     ['rev', (w) => w.send({ playing: false, position: 500 }), (w) => {
@@ -2586,8 +2567,8 @@ test('waiting ahead ends with a newer rev, mustPause, another film, a lost or un
   near(lost.error(), 0, 0.001);
 });
 
-test('a drift jump of a playing player waits ahead too: over 0.5 s on a PC, any jump on a TV', async () => {
-  for (const [canChangeRate, d] of [[true, 0.6], [true, -0.8], [false, 0.4], [false, -1.2]] as const) {
+test('a drift jump of a playing PC over 0.5 s waits ahead too', async () => {
+  for (const [canChangeRate, d] of [[true, 0.6], [true, -0.8]] as const) {
     const w = await playing({ canChangeRate, seekCost: 200 });
     for (let i = 0; i < 3; i++) await w.checkAt(d);
     assert.deepEqual(w.player.calls.map((c) => c.type), ['pause', 'seek'], `${canChangeRate} ${d}`);
@@ -2601,19 +2582,18 @@ test('a drift jump of a playing player waits ahead too: over 0.5 s on a PC, any 
   }
 });
 
-test('TV: a drift jump with what warm seeks cost well known seeks and plays as before; unknown or cold, it waits ahead', async () => {
-  const known = await playing({ canChangeRate: false, seekCost: 300 });
-  for (let i = 1; i <= 3; i++) { known.send({ playing: true, position: 1000 * i }); await known.advance(6000); }
-  known.player.clear();
-  for (let i = 0; i < 3; i++) await known.checkAt(0.4);
-  assert.deepEqual(known.player.calls.map((c) => c.type), ['seek'], 'no wait: it plays on while it seeks');
-  near(leadOf(known, known.player.of('seek')[0]), 0.3, 0.001, 'aimed by the learned cost');
-  const few = await playing({ canChangeRate: false, seekCost: 300 });
-  few.send({ playing: true, position: 1000 });
-  await few.advance(6000);
-  few.player.clear();
-  for (let i = 0; i < 3; i++) await few.checkAt(0.4);
-  assert.deepEqual(few.player.calls.map((c) => c.type), ['pause', 'seek'], 'one example is not known well');
+test('TV: a drift jump never waits ahead: it seeks and plays on as before, aimed by what it knows; a PC waits', async () => {
+  for (const learn of [0, 1, 3]) {
+    const tv = await playing({ canChangeRate: false, seekCost: 300 });
+    for (let i = 1; i <= learn; i++) { tv.send({ playing: true, position: 1000 * i }); await tv.advance(6000); }
+    tv.player.clear();
+    for (let i = 0; i < 3; i++) await tv.checkAt(0.4);
+    assert.deepEqual(tv.player.calls.map((c) => c.type), ['seek'], `${learn} known: no wait, it plays on while it seeks`);
+    near(leadOf(tv, tv.player.of('seek')[0]), learn ? 0.3 : 0, 0.001, 'aimed by the learned cost');
+    const ahead = await playing({ canChangeRate: false, seekCost: 300 });
+    for (let i = 0; i < 3; i++) await ahead.checkAt(-1.2);
+    assert.deepEqual(ahead.player.calls.map((c) => c.type), ['seek'], 'ahead over 1 s: a jump as before');
+  }
   const pc = await playing({ seekCost: 300 });
   for (let i = 1; i <= 3; i++) { pc.send({ playing: true, position: 1000 * i }); await pc.advance(6000); }
   pc.player.clear();
