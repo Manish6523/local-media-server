@@ -144,9 +144,11 @@ export class FakePlayer implements PlayerAdapter {
     if (this.isFrozen()) return to <= this.pos;
     return this.fill === null || (to >= this.range.from && to <= this.range.to);
   }
+  /** As the real adapter: a paused element is never stalled (it has not moved, so it has not stopped moving). */
   stalled() {
     if (this.forceStalled !== null) return this.forceStalled;
     this.run();
+    if (this.isPaused) return false;
     return this.isFrozen() || (this.fill !== null && this.pos < this.length && this.range.to - this.pos < 0.05);
   }
   loaded() { return this.isLoaded && (this.seekKeepsData || !this.seeking()); }

@@ -323,6 +323,7 @@ test('PC: while a jump has to wait it is steered up to 1 s, which neither delays
     assert.deepEqual(at.slice(1, 5).map((t, i) => t - at[i]), [2000, 4000, 8000, 16_000]);
     const steered = w.player.of('rate').filter((c) => c.value === 1 + 0.05 * Math.sign(d)).map((c) => c.at);
     for (let i = 0; i < 4; i++) assert.ok(steered.some((t) => t > at[i] && t < at[i + 1]), `steered between jumps ${i}`);
+    near(w.player.rate, 1 + 0.05 * Math.sign(d), 1e-9, 'between jumps, at the end too');
     const [first] = w.player.of('rate');
     assert.equal(first.at - at[0], LEAD_FLOOR + 650, 'the third check after it plays again');
   }
@@ -1923,8 +1924,8 @@ test('I3: a hold is shortened by the play cost, does not cause a jump, and is a 
     for (let i = 0; i < 2; i++) await w.checkAt(-(playLatency - 20) / 1000);
     assert.equal(w.player.calls.length, 0);
     for (let i = 0; i < 40; i++) await w.checkAt(-(playLatency - 20) / 1000); // it does not help
-    const jumps = w.player.of('seek');
-    assert.ok(w.player.of('pause').every((c) => jumps.some((j) => j.at === c.at)), `no hold: ${JSON.stringify(w.player.calls)}`);
+    const jumps = w.player.calls;
+    assert.ok(jumps.every((c) => c.type === 'seek'), `a TV's jump seeks and plays on, no hold: ${JSON.stringify(jumps)}`);
     assert.deepEqual(jumps.map((c) => c.at - from), [750, 5750]); // once per 5 s, then the backoff: 8 s after 4 s
     w.player.clear();
   }
@@ -2524,9 +2525,11 @@ test('waiting ahead ends with a newer rev, mustPause, another film, a lost or un
       assert.deepEqual(w.player.calls.map((c) => c.type), ['seek', 'pause', 'play'], 'paused again, and started at its moment');
       near(w.error(), 0, 0.001);
     }],
-    ['stall', (w) => w.player.stallFor(100), (w) => {
-      assert.deepEqual(w.player.calls.slice(0, 3).map((c) => c.type), ['seek', 'seek', 'play'], 'as before: seek and play');
-      assert.equal(w.player.calls[2].at, w.player.calls[1].at);
+    // A paused element is never stalled (as the real adapter): only one that someone else started can stall while it waits.
+    ['stall', (w) => { w.player.stallFor(100); w.player.playByUser(); }, (w) => {
+      assert.deepEqual(w.player.calls.slice(0, 2).map((c) => c.type), ['seek', 'seek'], 'as before: sought, and it plays on');
+      assert.deepEqual(w.player.of('pause', 'play'), [], 'not paused again: it plays');
+      assert.equal(w.player.paused(), false);
       assert.ok(leadOf(w, w.player.of('seek')[1]) < 0.3);
     }],
     ['same moment', (w) => w.send({ duration: 7100, at: w.queue.latest()!.at }), (w) => {
@@ -2622,14 +2625,22 @@ test('a seek near the end of the film is made as before', async () => {
   assert.deepEqual(w.player.calls.map((c) => c.type), ['seek', 'play']);
 });
 
-test('reports while waiting ahead: loaded, the rev it follows, nothing buffered until the picture is there, never ready', async () => {
+test('reports while waiting ahead: loaded, the rev it follows, nothing buffered until the picture is there, not ready while ahead', async () => {
   const w = setup({ checks: true, loaded: false, position: 0, seekCost: 300 });
   w.send({ playing: true, intent: true, position: 1000 });
   await w.advance(300);
   w.player.load();
   const seen: ReturnType<typeof w.controller.report>[] = [];
-  for (let t = 0; t < 550; t += 50) { seen.push(w.controller.report()); await w.advance(50); }
+  const off: number[] = [];
+  for (let t = 0; t < 550; t += 50) { seen.push(w.controller.report()); off.push(w.error()); await w.advance(50); }
   assert.ok(seen.every((r) => r.loaded && r.rev === 1 && !r.stalled && !r.blocked && !r.cannotPlay), JSON.stringify(seen));
+  // Ready as the server judges it (2 s loaded and within 0.15 s of the timeline) only in the last moments of the wait, when
+  // the timeline has come within 0.15 s of where it waits; never while it is further ahead.
+  const ready = seen.map((r, i) => r.buffered >= READY_BUFFER && Math.abs(off[i]) <= READY_TOLERANCE);
+  const ahead = off.map((o) => Math.abs(o) > READY_TOLERANCE);
+  assert.ok(ahead.slice(0, 8).every(Boolean), JSON.stringify(off));
+  assert.ok(ready.slice(0, 8).every((x) => !x), 'not ready while ahead, also once it has data (samples 6, 7)');
+  assert.ok(seen[6].buffered >= READY_BUFFER, 'the data is there before the wait ends');
   assert.equal(seen[0].buffered, 0);
   assert.ok(seen.at(-1)!.buffered > 0);
 });
@@ -2752,4 +2763,39 @@ test('three players, a TV among them, follow a real room through start, seek, pa
   await clock.advance(6000);
   for (const e of errors()) assert.ok(Math.abs(e) < 0.15, `stall ${errors()}`);
   assert.ok(room.snapshot(host).members.every((m) => m.status === 'insync'));
+});
+
+test('M1: a tap while a wait ahead is set plays inside the gesture: the wait is dropped, the player sought and played at once', async () => {
+  const w = setup({ checks: true, position: 10 });
+  w.player.rejectWith = 'NotAllowedError';
+  w.send({ playing: true, position: 10 });
+  await w.advance(3000);
+  assert.equal(w.controller.blocked(), true);
+  w.send({ playing: true, position: 3000 }); // blocked, and a new rev waits ahead
+  await w.advance(200);
+  w.player.rejectWith = null;
+  w.player.clear();
+  w.controller.unblock();
+  assert.deepEqual(w.player.calls.map((c) => c.type), ['seek', 'play'], 'within the call');
+  assert.equal(w.player.of('pause').length, 0);
+  await w.advance(100);
+  assert.equal(w.player.paused(), false);
+  near(w.error(), 0, 0.01);
+});
+
+test('M2: stalled, a PC jump that waits ahead asks whether the place it will seek to is loaded, not where a plain jump would land', async () => {
+  const w = await playing();
+  w.player.forceStalled = true;
+  const asked: number[] = [];
+  w.player.isBuffered = (to: number) => { asked.push(to); return true; };
+  for (let i = 0; i < 3; i++) await w.checkAt(2);
+  const [seek] = w.seeks();
+  assert.ok(seek !== undefined, 'it jumped');
+  near(asked.at(-1)!, seek, 0.001);
+  // The place ahead is not loaded, a plain jump's would be: no jump.
+  const n = await playing();
+  n.player.forceStalled = true;
+  n.player.isBuffered = (to: number) => to < n.target() + 0.3;
+  for (let i = 0; i < 12; i++) await n.checkAt(2);
+  assert.deepEqual(n.seeks(), [], 'not into what is not loaded');
 });

@@ -194,6 +194,7 @@ export class SyncController {
     if (this.stopped || !this.isBlocked) return;
     this.isBlocked = false;
     this.placed = null;
+    this.ahead = null; // a wait ahead would play after the gesture, when the browser may refuse again
     this.inGesture = true;
     this.evaluate('wake');
     this.inGesture = false;
@@ -511,13 +512,22 @@ export class SyncController {
     if (!this.drifting.mayJump(now, adapter.canChangeRate)) return false;
     if (isStuck) {
       if (!this.seek && Math.abs(this.offBy(target)) <= PLACE_PLAYING) return false;
-    } else if (adapter.stalled() && !adapter.isBuffered(this.aim(target))) return false;
+    } else if (adapter.stalled() && !adapter.isBuffered(this.jumpTarget(target))) return false;
     this.setRate(1);
     // A TV's jump seeks and plays on, as a still picture while the others play is off too; a PC's waits ahead.
     if (!(isStuck || !adapter.canChangeRate ? this.seekTo(target) : this.placeAhead(target))) return false;
     if (isStuck) this.drifting.escaped(now);
     else this.drifting.jumped(now);
     return true;
+  }
+
+  /** Where a drift jump will seek to: a PC's waits ahead by a lead (unless that is not worth it), a TV's lands by its cost. */
+  private jumpTarget(target: Target): number {
+    if (!this.o.adapter.canChangeRate) return this.aim(target);
+    const lead = this.lead();
+    const to = this.positionIn(target, lead);
+    const isAhead = lead <= AHEAD_MAX && to < this.ownEnd() && !(target.t.duration > 0 && to >= target.t.duration);
+    return isAhead ? to : this.aim(target);
   }
 
   /** Ahead without a rate to change: it waits for exactly the difference. */
