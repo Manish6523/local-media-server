@@ -141,7 +141,8 @@ function MediaPlayer({
     time,
     videoSrc,
     needsTranscode,
-    transcodeStartTime,
+    streamOffset,
+    streamStartKnown,
     bindVideoEvents,
     resetControlsTimer,
     togglePlay,
@@ -428,6 +429,8 @@ function MediaPlayer({
     existing.forEach((t) => t.remove());
 
     if (state.subtitleTracks.length === 0) return;
+    // Cues are timed from where the HLS stream really starts, known once its playlist is read.
+    if (!streamStartKnown) return;
 
     state.subtitleTracks.forEach((sub, idx) => {
       const track = document.createElement("track");
@@ -436,8 +439,8 @@ function MediaPlayer({
       track.srclang = sub.language;
 
       let trackUrl = sub.url;
-      if (needsTranscode && transcodeStartTime > 0) {
-        trackUrl += (trackUrl.includes("?") ? "&" : "?") + `start=${transcodeStartTime}`;
+      if (needsTranscode && streamOffset > 0) {
+        trackUrl += (trackUrl.includes("?") ? "&" : "?") + `start=${streamOffset}`;
       }
       track.src = trackUrl;
       v.appendChild(track);
@@ -478,7 +481,8 @@ function MediaPlayer({
     setCueText,
     state.activeAudioTrack,
     needsTranscode,
-    transcodeStartTime,
+    streamOffset,
+    streamStartKnown,
   ]);
 
   // Handle click to play/pause and double-click to skip

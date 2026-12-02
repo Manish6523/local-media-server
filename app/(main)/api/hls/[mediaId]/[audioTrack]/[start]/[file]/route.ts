@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { spawn, ChildProcess } from "child_process";
+import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import os from "os";
 import { getMediaById } from "@/lib/db";
 import { getDetectedGPU, type GPUCapability } from "@/lib/gpu-detect";
 import { FFMPEG } from "@/lib/ffmpeg";
-import { keyframeBefore, probe } from "@/lib/media/probe";
+import { probe } from "@/lib/media/probe";
+import { HLS_TS_OFFSET, clearStreamRunning, isStreamRunning, readStreamStart, setStreamRunning, startHlsSweep, streamStart, touchStream } from "@/lib/media/hlsStreams";
 import { PATHS } from "@/lib/paths";
 
 export const dynamic = "force-dynamic";
@@ -17,15 +18,10 @@ if (!fs.existsSync(CACHE_BASE)) {
   fs.mkdirSync(CACHE_BASE, { recursive: true });
 }
 
-// Global registry of active transcode processes
-interface ActiveTranscode {
-  ffmpeg: ChildProcess;
-  lastAccessed: number;
-  dir: string;
-  actualStartSec: number;
-}
+// Running FFmpegs and each stream's last access live in lib/media/hlsStreams, whose sweep removes a stream's
+// directory 10 min after its last access, running or exited.
+startHlsSweep();
 
-const activeTranscodes = new Map<string, ActiveTranscode>();
 /** Streams whose FFmpeg is being started (probing is async), so a second request waits instead of spawning another. */
 const startingTranscodes = new Set<string>();
 
@@ -34,17 +30,18 @@ interface VideoStreamInfo {
   is10bit: boolean;
 }
 
-/** The video codec and the codec of audio track `trackNum`, from the shared probe cache. */
-async function detectStreams(filepath: string, trackNum: number): Promise<{ videoInfo: VideoStreamInfo; audioCodec: string }> {
+/** The video codec, the codec of audio track `trackNum` and the format start_time, from the shared probe cache. */
+async function detectStreams(filepath: string, trackNum: number): Promise<{ videoInfo: VideoStreamInfo; audioCodec: string; sourceStart: number }> {
   try {
     const p = await probe(filepath);
     return {
       videoInfo: { codec: p.video?.codec ?? "unknown", is10bit: p.video?.is10bit ?? false },
       audioCodec: p.audio[trackNum]?.codec ?? "unknown",
+      sourceStart: p.startTime,
     };
   } catch (err) {
     console.error('[HLS] ffprobe detection failed:', err);
-    return { videoInfo: { codec: "unknown", is10bit: false }, audioCodec: "unknown" };
+    return { videoInfo: { codec: "unknown", is10bit: false }, audioCodec: "unknown", sourceStart: 0 };
   }
 }
 
@@ -77,7 +74,9 @@ function buildHlsArgs(
   }
 
   // ── Input + seek ────────────────────────────────────────────────
-  args.push("-ss", startSec.toString(), "-i", filepath);
+  // -copyts keeps the source's timestamps, so where the stream really starts (a copied video starts at a keyframe
+  // before the position asked, one GOP or more) can be read from its first segment: see streamStart.
+  args.push("-copyts", "-ss", startSec.toString(), "-i", filepath);
   args.push("-map", "0:V:0", "-map", `0:a:${trackNum}`);
 
   if (canCopyVideo) {
@@ -106,8 +105,9 @@ function buildHlsArgs(
       args.push("-preset", "ultrafast", "-crf", "26");
     }
 
-    // Ensure keyframes every 3 seconds for HLS seeking (required by Firefox)
-    args.push("-force_key_frames", "expr:gte(t,n_forced*3)");
+    // Ensure keyframes every 3 seconds for HLS seeking (required by Firefox). With -copyts t starts at the
+    // position asked, so the interval is counted from the last forced keyframe.
+    args.push("-force_key_frames", "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+3))");
   }
 
   // ── Audio handling ──────────────────────────────────────────────
@@ -127,6 +127,7 @@ function buildHlsArgs(
   }
   args.push(
     "-sn",
+    "-output_ts_offset", String(HLS_TS_OFFSET), "-muxdelay", "0", "-muxpreload", "0",
     "-f", "hls",
     "-hls_time", "3",
     "-hls_playlist_type", "event",
@@ -136,22 +137,6 @@ function buildHlsArgs(
 
   return args;
 }
-
-// Cleanup routine: check every minute, kill processes not accessed in 10 minutes
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, transcode] of activeTranscodes.entries()) {
-    if (now - transcode.lastAccessed > 10 * 60 * 1000) {
-      console.log(`[HLS] Cleaning up inactive transcode: ${key}`);
-      try { transcode.ffmpeg.kill("SIGTERM"); } catch { }
-      activeTranscodes.delete(key);
-      // We keep the files for a while, or we could delete them here.
-      // The prompt says "preserve the written segments for 10 minutes before running a filesystem purge."
-      // Since it's been 10 mins, let's purge.
-      try { fs.rmSync(transcode.dir, { recursive: true, force: true }); } catch { }
-    }
-  }
-}, 60 * 1000);
 
 export async function GET(
   request: NextRequest,
@@ -180,11 +165,9 @@ export async function GET(
     const outDir = path.join(CACHE_BASE, streamKey);
     const requestedFilePath = path.join(outDir, file);
 
-    // Update last accessed time if process is active
-    const active = activeTranscodes.get(streamKey);
-    if (active) {
-      active.lastAccessed = Date.now();
-    }
+    // Every request is an access: the stream's directory is removed 10 min after the last one.
+    touchStream(streamKey, outDir);
+    const active = isStreamRunning(streamKey);
 
     // If it's a request for the playlist, and it doesn't exist, start FFmpeg
     if (file === "playlist.m3u8") {
@@ -201,13 +184,11 @@ export async function GET(
           const { videoInfo, audioCodec } = await detectStreams(media.filepath, trackNum);
           const gpu = getDetectedGPU();
           const canCopyVideo = (videoInfo.codec === "h264" || videoInfo.codec === "avc") && !videoInfo.is10bit;
-          const actualStartSec = (canCopyVideo && startSec > 0)
-            ? await keyframeBefore(media.filepath, startSec)
-            : startSec;
-          console.log(`[HLS] Spawning ${canCopyVideo ? 'Direct Stream (-c:v copy passthrough)' : gpu.label}${videoInfo.is10bit ? ' (10-bit)' : ''}${audioCodec !== 'aac' ? ` (audio: ${audioCodec})` : ''} segmenter for ${streamKey} (actualStart=${actualStartSec.toFixed(3)}s) — ${path.basename(media.filepath)}`);
+          console.log(`[HLS] Spawning ${canCopyVideo ? 'Direct Stream (-c:v copy passthrough)' : gpu.label}${videoInfo.is10bit ? ' (10-bit)' : ''}${audioCodec !== 'aac' ? ` (audio: ${audioCodec})` : ''} segmenter for ${streamKey} — ${path.basename(media.filepath)}`);
         
-          // Build FFmpeg args dynamically based on detected GPU and video capability
-          const ffmpegArgs = buildHlsArgs(gpu, media.filepath, actualStartSec, trackNum, videoInfo, audioCodec, outDir, requestedFilePath);
+          // Build FFmpeg args dynamically based on detected GPU and video capability.
+          // The real start is measured from the first segment once written (streamStart), never guessed here.
+          const ffmpegArgs = buildHlsArgs(gpu, media.filepath, startSec, trackNum, videoInfo, audioCodec, outDir, requestedFilePath);
           console.log(`[HLS] Full command: ffmpeg ${ffmpegArgs.join(" ")}`);
 
           const ffmpeg = spawn(FFMPEG, ffmpegArgs, { stdio: ["ignore", "pipe", "pipe"] });
@@ -221,15 +202,14 @@ export async function GET(
 
           ffmpeg.on("close", () => {
             console.log(`[HLS] FFmpeg closed for ${streamKey}`);
-            activeTranscodes.delete(streamKey);
+            clearStreamRunning(streamKey, ffmpeg);
+          });
+          ffmpeg.on("error", (err) => {
+            console.error(`[HLS] FFmpeg failed to start for ${streamKey}:`, err);
+            clearStreamRunning(streamKey, ffmpeg);
           });
 
-          activeTranscodes.set(streamKey, {
-            ffmpeg,
-            lastAccessed: Date.now(),
-            dir: outDir,
-            actualStartSec,
-          });
+          setStreamRunning(streamKey, ffmpeg);
         } finally {
           startingTranscodes.delete(streamKey);
         }
@@ -248,7 +228,7 @@ export async function GET(
     }
 
     // If playlist was requested but still doesn't exist (race: another request
-    // is spawning FFmpeg), poll for it regardless of activeTranscodes state
+    // is spawning FFmpeg), poll for it whether or not an FFmpeg is registered
     if (file === "playlist.m3u8" && !fs.existsSync(requestedFilePath)) {
       console.log(`[HLS] Waiting for playlist from concurrent spawn: ${streamKey}`);
       let pollAttempts = 0;
@@ -262,16 +242,12 @@ export async function GET(
     }
 
     // For .ts segment files: wait for FFmpeg to generate them
-    // Poll regardless of activeTranscodes — the transcode may be registered
+    // Poll whether or not an FFmpeg is registered — the transcode may be registered
     // by a concurrent request that hasn't finished yet
     if (file.endsWith(".ts") && !fs.existsSync(requestedFilePath)) {
-      const currentActive = activeTranscodes.get(streamKey);
-      if (currentActive) {
-        currentActive.lastAccessed = Date.now();
-      }
       // Only poll if there's an active transcode OR the output dir exists
       // (dir existing means a transcode was recently spawned)
-      if (currentActive || fs.existsSync(outDir)) {
+      if (isStreamRunning(streamKey) || fs.existsSync(outDir)) {
         console.log(`[HLS] Waiting for segment: ${file} (${streamKey})`);
         let segAttempts = 0;
         while (!fs.existsSync(requestedFilePath) && segAttempts < 20) {
@@ -309,7 +285,13 @@ export async function GET(
       },
     });
 
-    const actualStartHeader = activeTranscodes.get(streamKey)?.actualStartSec ?? startSec;
+    // Where the stream really starts, in movie time: on every playlist response, also after FFmpeg exited. The
+    // playlist is written once the first segment is complete, so the first segment can be measured now.
+    let actualStart = readStreamStart(outDir);
+    if (actualStart === null && file === "playlist.m3u8") {
+      const { sourceStart } = await detectStreams(media.filepath, trackNum);
+      actualStart = await streamStart(outDir, sourceStart);
+    }
 
     return new NextResponse(webStream, {
       status: 200,
@@ -319,7 +301,8 @@ export async function GET(
         "Cache-Control": file.endsWith(".m3u8") ? "no-cache, no-store" : "public, max-age=31536000",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Expose-Headers": "X-HLS-Actual-Start",
-        "X-HLS-Actual-Start": actualStartHeader.toString(),
+        // Not measurable (no first segment): the position asked, which an encoded stream starts at.
+        "X-HLS-Actual-Start": String(actualStart ?? startSec),
       },
     });
   } catch (err) {

@@ -178,69 +178,101 @@ export function usePlayer(
 
   console.log('[Player] Stream mode:', streamMode, '| Video src:', videoSrc);
 
+  // Where the HLS stream really starts, in movie time, from the playlist's X-HLS-Actual-Start (spec 11.10): a copied
+  // video starts at a keyframe before the position asked, a GOP or more. Element time + this = movie time, for the
+  // seek bar, subtitles and the progress saved. Until the header is read, the position asked.
+  const [hlsStart, setHlsStart] = useState<{ src: string; start: number } | null>(null);
+  const streamStartKnown = !needsTranscode || hlsStart?.src === videoSrc;
+  const streamOffset = !needsTranscode ? 0 : hlsStart?.src === videoSrc ? hlsStart.start : transcodeStartTime;
+
   // hls.js integration
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !needsTranscode) return;
 
     let hls: Hls | null = null;
+    let cancelled = false;
+    const aborter = new AbortController();
+    const asked = transcodeStartTime;
 
-    if (Hls.isSupported()) {
-      hls = new Hls({
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-      });
-      hls.loadSource(videoSrc);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        console.log("[HLS] Manifest parsed");
-        setState(s => ({ ...s, isBuffering: false }));
-        if (wasPlayingBeforeSeekRef.current) {
-          wasPlayingBeforeSeekRef.current = false;
-          // Wait for video to have enough data before calling play()
-          const attemptPlay = () => {
-            if (video.readyState >= 3) {
-              // HAVE_FUTURE_DATA — safe to play
-              video.play().catch(err =>
-                console.error('[Player] play() failed:', err)
-              );
-            } else {
-              video.addEventListener('canplay', () => {
+    const attach = (start: number) => {
+      // Into the stream as far as it starts before the position asked.
+      const into = Math.max(0, asked - start);
+      if (Hls.isSupported()) {
+        hls = new Hls({
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          startPosition: into > 0.02 ? into : -1,
+        });
+        hls.loadSource(videoSrc);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          console.log("[HLS] Manifest parsed");
+          setState(s => ({ ...s, isBuffering: false }));
+          if (wasPlayingBeforeSeekRef.current) {
+            wasPlayingBeforeSeekRef.current = false;
+            // Wait for video to have enough data before calling play()
+            const attemptPlay = () => {
+              if (video.readyState >= 3) {
+                // HAVE_FUTURE_DATA — safe to play
                 video.play().catch(err =>
                   console.error('[Player] play() failed:', err)
                 );
-              }, { once: true });
-            }
-          };
-          setTimeout(attemptPlay, 100);
-        }
-      });
-      hls.on(Hls.Events.ERROR, (event, data) => {
-        if (data.fatal) {
-          switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
-              hls?.startLoad();
-              break;
-            case Hls.ErrorTypes.MEDIA_ERROR:
-              hls?.recoverMediaError();
-              break;
-            default:
-              hls?.destroy();
-              break;
+              } else {
+                video.addEventListener('canplay', () => {
+                  video.play().catch(err =>
+                    console.error('[Player] play() failed:', err)
+                  );
+                }, { once: true });
+              }
+            };
+            setTimeout(attemptPlay, 100);
           }
-        }
+        });
+        hls.on(Hls.Events.ERROR, (event, data) => {
+          if (data.fatal) {
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR:
+                hls?.startLoad();
+                break;
+              case Hls.ErrorTypes.MEDIA_ERROR:
+                hls?.recoverMediaError();
+                break;
+              default:
+                hls?.destroy();
+                break;
+            }
+          }
+        });
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        // Native Safari support
+        video.src = videoSrc;
+        if (into > 0.02) video.addEventListener("loadedmetadata", () => { video.currentTime = into; }, { once: true });
+      }
+    };
+
+    // The playlist is read first for its X-HLS-Actual-Start (this also starts the stream); hls.js then loads it again.
+    fetch(videoSrc, { signal: aborter.signal, cache: "no-store" })
+      .then(async (r) => {
+        const start = parseFloat(r.headers.get("X-HLS-Actual-Start") ?? "");
+        await r.body?.cancel().catch(() => {});
+        return r.ok && Number.isFinite(start) ? start : asked;
+      })
+      .catch(() => asked)
+      .then((start) => {
+        if (cancelled) return;
+        setHlsStart({ src: videoSrc, start });
+        attach(start);
       });
-    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      // Native Safari support
-      video.src = videoSrc;
-    }
 
     return () => {
+      cancelled = true;
+      aborter.abort();
       if (hls) {
         hls.destroy();
       }
     };
-  }, [videoSrc, needsTranscode]);
+  }, [videoSrc, needsTranscode, transcodeStartTime]);
 
   const fetchSubtitles = useCallback(() => {
     fetch(`/api/subtitles?id=${mediaId}`)
@@ -301,9 +333,9 @@ export function usePlayer(
       }
     };
     const onTimeUpdate = () => {
-      // If we are transcoding, we add the transcodeStartTime to the native currentTime
+      // If we are transcoding, we add where the stream really starts to the native currentTime
       // so the progress bar represents the global time in the movie
-      time.set({ currentTime: needsTranscode ? transcodeStartTime + v.currentTime : v.currentTime });
+      time.set({ currentTime: streamOffset + v.currentTime });
     };
     const onDurationChange = () => {
       applyPendingDirectSeek();
@@ -320,7 +352,7 @@ export function usePlayer(
     const onProgress = () => {
       if (v.buffered.length > 0) {
         const end = v.buffered.end(v.buffered.length - 1);
-        time.set({ bufferedEnd: needsTranscode ? transcodeStartTime + end : end });
+        time.set({ bufferedEnd: streamOffset + end });
       }
     };
     const onVolumeChange = () => {
@@ -372,7 +404,7 @@ export function usePlayer(
       v.removeEventListener("error", onError);
     };
   // Not bound anew with every time update: an event that falls between is lost (seen: a pause never seen, under load).
-  }, [exactDuration, isParty, needsTranscode, streamMode, transcodeStartTime, showStreamToastMessage, time]);
+  }, [exactDuration, isParty, needsTranscode, streamMode, streamOffset, showStreamToastMessage, time]);
 
   // ---- Controls auto-hide ----
   const resetControlsTimer = useCallback(() => {
@@ -403,9 +435,9 @@ export function usePlayer(
     if (needsTranscode) {
       // In HLS, check if target is within our current buffered ranges.
       // hls.js manages the native video buffer. If it's buffered, native seek works.
-      // But because our HLS stream starts at transcodeStartTime and goes forward,
-      // the native video element's time is relative to transcodeStartTime.
-      const relativeTarget = targetTime - transcodeStartTime;
+      // But because our HLS stream starts near transcodeStartTime and goes forward,
+      // the native video element's time is relative to where that stream really starts.
+      const relativeTarget = targetTime - streamOffset;
       
       let isBuffered = false;
       for (let i = 0; i < v.buffered.length; i++) {
@@ -470,7 +502,7 @@ export function usePlayer(
     } else {
       v.currentTime = targetTime;
     }
-  }, [needsTranscode, state.duration, time]);
+  }, [needsTranscode, state.duration, streamOffset, time]);
 
   const skipBack = useCallback(() => {
     seek(time.get().currentTime - 10);
@@ -526,7 +558,10 @@ export function usePlayer(
   const setActiveAudioTrack = useCallback((index: number) => {
     const v = videoRef.current;
     const currentTime = v?.currentTime || 0;
-    const realTime = needsTranscode ? transcodeStartTime + currentTime : currentTime;
+    const realTime = streamOffset + currentTime;
+    // A new HLS stream starts at the position asked by itself; only a stream that starts where this one did keeps
+    // the element time.
+    const keepsElementTime = !(streamMode === "direct" && index > 0);
 
     if (streamMode === "direct" && index > 0) {
       showStreamToastMessage("Switched to HLS to support alternate audio track");
@@ -538,7 +573,7 @@ export function usePlayer(
     // After state update triggers source change, restore time
     setTimeout(() => {
       const v2 = videoRef.current;
-      if (v2) {
+      if (v2 && keepsElementTime) {
         const onLoaded = () => {
           v2.currentTime = currentTime;
           v2.play().catch(() => {});
@@ -547,15 +582,13 @@ export function usePlayer(
         v2.addEventListener("loadeddata", onLoaded);
       }
     }, 100);
-  }, [needsTranscode, transcodeStartTime, streamMode, showStreamToastMessage]);
+  }, [streamOffset, streamMode, showStreamToastMessage]);
 
   const switchStreamMode = useCallback((targetMode: StreamMode) => {
     const v = videoRef.current;
     if (!v) return;
 
-    const currentPos = needsTranscode
-      ? transcodeStartTime + (v.currentTime || 0)
-      : (v.currentTime || 0);
+    const currentPos = streamOffset + (v.currentTime || 0);
 
     const wasPlaying = !v.paused;
     v.pause();
@@ -593,7 +626,7 @@ export function usePlayer(
     setTimeout(() => {
       ignorePauseRef.current = false;
     }, 300);
-  }, [needsTranscode, transcodeStartTime, state.activeAudioTrack, state.audioTracks, showStreamToastMessage, time]);
+  }, [streamOffset, state.activeAudioTrack, state.audioTracks, showStreamToastMessage, time]);
 
   const setCueText = useCallback((text: string) => {
     setState((s) => ({ ...s, currentCueText: text }));
@@ -643,6 +676,8 @@ export function usePlayer(
     videoSrc,
     needsTranscode,
     transcodeStartTime,
+    streamOffset,
+    streamStartKnown,
     bindVideoEvents,
     resetControlsTimer,
     togglePlay,

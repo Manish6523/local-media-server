@@ -8,6 +8,7 @@ import path from "path";
 import { attachParty, probedDurations } from "./lib/party/server";
 import { attachVoice } from "./lib/party/voice";
 import { MESSAGE_MAX, PING_INTERVAL, PING_TIMEOUT } from "./lib/party/protocol";
+import { startHlsSweep, stopHlsStreams } from "./lib/media/hlsStreams";
 
 if (!process.env.NODE_ENV) {
   (process.env as any).NODE_ENV = process.env.npm_lifecycle_event === 'dev' ? 'development' : 'production';
@@ -50,8 +51,13 @@ app.prepare().then(async () => {
     }
   }
 
-  // Also clean up on exit
+  // Solo HLS streams are removed 10 min after their last access, running or exited (spec 11.10). The registry is
+  // shared with the route's copy of lib/ through globalThis, so this sweep runs from boot, not from the first request.
+  startHlsSweep();
+
+  // Also clean up on exit: the segmenters first, so none writes into the removed cache.
   const cleanupAndExit = () => {
+    stopHlsStreams();
     if (fs.existsSync(CACHE_BASE)) {
       try {
         fs.rmSync(CACHE_BASE, { recursive: true, force: true });
