@@ -1,11 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
+import { originAccess } from "@/proxy";
 import { getConfig, setConfig, getShowOfflineMedia, setShowOfflineMedia, setPin, disablePin, getMediaPaths, setMediaPaths } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+/** What the TV app (Origin "null", which any website's sandboxed frame can also send) may change. */
+const TV_WRITABLE = new Set(["mediaPaths", "showOfflineMedia", "enableAutoTrailerBg"]);
+
+const fromTv = (request: NextRequest) => originAccess(request.headers.get("origin"), request.headers.get("host")) === "tv";
+
+export async function GET(request: NextRequest) {
   try {
+    const isTv = fromTv(request);
     const mediaPaths = getMediaPaths();
     const lastScan = getConfig("last_scan");
     const showOfflineMedia = getShowOfflineMedia();
@@ -30,7 +37,10 @@ export async function GET() {
     const fanartTvApiKey = getConfig("fanart_api_key") || "";
     const opensubtitlesApiKey = getConfig("opensubtitles_api_key") || "";
 
-    console.log('[Config] GET customVideoPlayers:', customVideoPlayers);
+    if (isTv) {
+      // No keys and no program paths for what may be another website.
+      return NextResponse.json({ mediaPaths, lastScan, showOfflineMedia, enableAutoTrailerBg });
+    }
     return NextResponse.json({ 
       mediaPaths,
       lastScan, 
@@ -56,7 +66,9 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    console.log('[Config] Received POST body:', body);
+    if (fromTv(request) && (typeof body !== "object" || body === null || Object.keys(body).some((k) => !TV_WRITABLE.has(k)))) {
+      return NextResponse.json({ error: "Not allowed from the TV app" }, { status: 403 });
+    }
     const { 
       mediaPaths, 
       showOfflineMedia, 

@@ -46,3 +46,20 @@ test("HLS route parameters: numbers and the segmenter's own files only", async (
     ["1", "0", "0", "seg_007.ts/../../x"], ["1", "0", "0", ""], ["1", "0", "1e9", "playlist.m3u8"], ["", "0", "0", "seg_000.ts"],
   ]) assert.equal(isStreamRequest(m, a, s, f), false, `${m} ${a} ${s} ${f}`);
 });
+
+test("the TV origin is refused on routes only this server's pages may use", async () => {
+  const { proxy } = await import("../../proxy");
+  const { NextRequest } = await import("next/server");
+  const call = (method: string, path: string, origin: string | null) => {
+    const headers: Record<string, string> = { host: "192.168.1.5:2886" };
+    if (origin) headers.origin = origin;
+    return proxy(new NextRequest(`http://192.168.1.5:2886${path}`, { method, headers }));
+  };
+  for (const path of ["/api/turn-config", "/api/play-local", "/api/admin", "/api/clear-db"]) {
+    assert.equal(call("GET", path, "null").status, 403, `GET ${path}`);
+    assert.equal(call("POST", path, "null").status, 403, `POST ${path}`);
+  }
+  assert.notEqual(call("GET", "/api/config", "null").status, 403);
+  assert.equal(call("POST", "/api/config", "https://evil.example").status, 403);
+  assert.equal(call("GET", "/api/config", "https://evil.example").headers.get("access-control-allow-origin"), null);
+});
