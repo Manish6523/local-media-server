@@ -7,6 +7,7 @@ import { getMediaById } from "@/lib/db";
 import { getDetectedGPU, type GPUCapability } from "@/lib/gpu-detect";
 import { FFMPEG } from "@/lib/ffmpeg";
 import { probe } from "@/lib/media/probe";
+import { hwaccelArgs, soloVideoArgs } from "@/lib/media/encode";
 import { HLS_TS_OFFSET, clearStreamRunning, isStreamRunning, readStreamStart, setStreamRunning, startHlsSweep, streamStart, touchStream } from "@/lib/media/hlsStreams";
 import { PATHS } from "@/lib/paths";
 import { isStreamRequest } from "./params";
@@ -64,15 +65,7 @@ function buildHlsArgs(
   const canCopyVideo = (videoInfo.codec === "h264" || videoInfo.codec === "avc") && !videoInfo.is10bit;
 
   // ── Hardware acceleration (only when re-encoding video) ─────────
-  if (!canCopyVideo) {
-    if (gpu.type === "vaapi" && gpu.device) {
-      args.push("-hwaccel", "vaapi", "-hwaccel_device", gpu.device, "-hwaccel_output_format", "vaapi");
-    } else if (gpu.type === "nvenc") {
-      args.push("-hwaccel", "cuda", "-hwaccel_output_format", "cuda");
-    } else if (gpu.type === "qsv") {
-      args.push("-hwaccel", "qsv", "-hwaccel_output_format", "qsv");
-    }
-  }
+  if (!canCopyVideo) args.push(...hwaccelArgs(gpu));
 
   // ── Input + seek ────────────────────────────────────────────────
   // -copyts keeps the source's timestamps, so where the stream really starts (a copied video starts at a keyframe
@@ -89,27 +82,8 @@ function buildHlsArgs(
     // Video is copied as-is (-c:v copy) — 0% CPU usage, original video quality, instant seeking.
     args.push("-c:v", "copy");
   } else {
-    // ── Video filter (GPU-side) ─────────────────────────────────────
-    if (gpu.type === "vaapi") {
-      args.push("-vf", "scale_vaapi=w=-2:h=-2:format=nv12");
-    } else if (videoInfo.is10bit && (gpu.type === "cpu" || gpu.type === "amf")) {
-      // CPU fallback or AMF: software scale for 10-bit
-      args.push("-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2");
-    }
-
-    // ── Encoder + quality ───────────────────────────────────────────
-    args.push("-c:v", gpu.encoder);
-    if (gpu.type === "nvenc") {
-      args.push("-preset", "p4", "-rc", "vbr", "-cq", "26");
-    } else if (gpu.type === "vaapi") {
-      args.push("-qp", "26", "-profile:v", "main", "-level:v", "4.1");
-    } else if (gpu.type === "qsv") {
-      args.push("-preset", "medium", "-global_quality", "26");
-    } else if (gpu.type === "amf") {
-      args.push("-rc", "cqp", "-qp_i", "26", "-qp_p", "26");
-    } else {
-      args.push("-preset", "ultrafast", "-crf", "26");
-    }
+    // ── Video filter (GPU-side), encoder and quality: lib/media/encode, shared with the preparation ──
+    args.push(...soloVideoArgs(gpu, videoInfo.is10bit));
 
     // Ensure keyframes every 3 seconds for HLS seeking (required by Firefox). With -copyts t starts at the
     // position asked, so the interval is counted from the last forced keyframe.
