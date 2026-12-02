@@ -15,8 +15,11 @@ export function originAccess(origin: string | null, host: string | null): "same"
   }
 }
 
-/** What only pages of this server may do: start a program on this computer, or change which programs it starts. */
-const SAME_ONLY = /^\/api\/(play-local|admin|clear-db)(\/|$)/;
+/**
+ * What only pages of this server may use, also for reading: starting a program on this computer, the admin and
+ * database routes, and the relay credentials. A sandboxed frame on any website also says "null", like the TV app.
+ */
+const SAME_ONLY = /^\/api\/(play-local|admin|clear-db|turn-config)(\/|$)/;
 
 export function proxy(request: NextRequest) {
   // --- CORS Logic for API routes ---
@@ -31,7 +34,7 @@ export function proxy(request: NextRequest) {
       }
       return NextResponse.next(); // no CORS headers: the browser keeps the answer from that site
     }
-    if (access === "tv" && isWrite && SAME_ONLY.test(request.nextUrl.pathname)) {
+    if (access === "tv" && SAME_ONLY.test(request.nextUrl.pathname)) {
       return NextResponse.json({ error: "Not allowed from the TV app" }, { status: 403 });
     }
     const corsHeaders = {
