@@ -42,6 +42,9 @@ export function nap(ms) {
   });
 }
 
+/** A wait that ignores the run (for cleanup inside a run that was stopped). */
+nap.plain = sleep;
+
 /** As ui.mjs until(), but it stops with its run (nap). */
 export async function until(what, ms = 5000) {
   const end = Date.now() + ms;
@@ -74,12 +77,15 @@ export async function gate(name, once, { runs = RUNS, lagLimit = LAG_LIMIT, perR
     const timer = Number.isFinite(perRun) ? setTimeout(() => control.abort(new Error(`run over its limit of ${perRun} ms`)), perRun) : null;
     const work = current.run({ signal: control.signal }, async () => once(run, control.signal));
     const stopped = new Promise((resolve) => { control.signal.addEventListener('abort', resolve, { once: true }); });
-    let error = null;
-    await Promise.race([work.catch((e) => { error = e; }), stopped]);
+    let failure = null;
+    await Promise.race([work.catch((e) => { failure = e; }), stopped]);
     clearTimeout(timer);
+    // Over its limit, the limit is the error, whatever the run throws on its way out.
+    let error = control.signal.aborted ? control.signal.reason : failure;
     if (control.signal.aborted) {
-      error = control.signal.reason;
-      const gaveUp = await Promise.race([work.then(() => true, () => true), sleep(GIVE_UP_MS).then(() => false)]);
+      let grace;
+      const gaveUp = await Promise.race([work.then(() => true, () => true), new Promise((r) => { grace = setTimeout(() => r(false), GIVE_UP_MS); })]);
+      clearTimeout(grace); // a run that gave up in time leaves no timer behind
       if (!gaveUp) say(`${name}: run ${run} still busy ${GIVE_UP_MS} ms after its limit; cleaning up under it`);
     }
     const lag = cpuLag();
@@ -220,11 +226,14 @@ export const screenFrames = async (page) => frameReading(await page.eval(`(() =>
 })()`));
 
 /**
- * A function that replaces every one of `secrets` (non-empty strings: a path, a file name, embedded titles) in a text with
- * "[real episode]", longest first, so that the real episode's name can reach no output or assertion text.
+ * A function that replaces the real episode's names in a text with "[real episode]", longest first: each of `paths` in
+ * full, its base name and its stem, and each of `titles` (tags embedded in the file). Common path parts (home, media, a
+ * show folder) are not replaced: the full path covers them where they belong to it.
  */
-export function redactor(secrets) {
-  const all = [...new Set(secrets.filter((x) => typeof x === 'string' && x.trim().length > 0))].sort((a, b) => b.length - a.length);
+export function redactor({ paths = [], titles = [] } = {}) {
+  const ok = (x) => typeof x === 'string' && x.trim().length > 0;
+  const names = paths.filter(ok).flatMap((x) => [x, path.basename(x), path.basename(x, path.extname(x))]);
+  const all = [...new Set([...names, ...titles].filter(ok))].sort((a, b) => b.length - a.length);
   return (text) => all.reduce((t, x) => t.split(x).join('[real episode]'), String(text));
 }
 
@@ -313,9 +322,16 @@ export function stats(values) {
   return { n: v.length, median: +q(0.5).toFixed(3), p95: +q(0.95).toFixed(3), worst: +v.at(-1).toFixed(3) };
 }
 
+/** Followers still polling: stopFollowing() (the scenarios' after hook) ends them all. */
+const followers = new Set();
+/** Ends every follower still polling (after a run, whatever became of it). */
+export function stopFollowing() { for (const f of [...followers]) f.close(); }
+
 /**
  * Every step of the timeline the observer hears, polled every 50 ms, so that stall waits and pauses can be counted
- * afterwards. Steps are { rev, playing, gathering, intent, position, at, duration }; `at` is server ms.
+ * afterwards. Steps are { rev, playing, gathering, intent, position, at, duration }; `at` is server ms. The poll never
+ * keeps the process alive (unref), ends when its run is stopped (the run's signal), at stop()/close(), and at
+ * stopFollowing().
  */
 export function follow(watch) {
   const steps = [];
@@ -328,9 +344,13 @@ export function follow(watch) {
   };
   look();
   const timer = setInterval(look, 50);
-  return {
+  timer.unref?.();
+  const signal = runSignal();
+  const f = {
     steps,
-    stop() { clearInterval(timer); if (failure) throw failure; return steps; },
+    /** Stops polling; never throws (for finally and cleanup). */
+    close() { clearInterval(timer); followers.delete(f); signal?.removeEventListener('abort', f.close); },
+    stop() { f.close(); if (failure) throw failure; return steps; },
     /** [from, to] server ms of every gathering while it wanted to play, up to `now`. */
     gatherings(now = watch.serverNow()) {
       const out = [];
@@ -339,7 +359,7 @@ export function follow(watch) {
     },
     /** The most gathering (ms) in any `window` ms. */
     worstWindow(window = 60_000, now = watch.serverNow()) {
-      const g = this.gatherings(now);
+      const g = f.gatherings(now);
       let worst = 0;
       for (const [from] of g) {
         const end = from + window;
@@ -348,6 +368,9 @@ export function follow(watch) {
       return worst;
     },
   };
+  followers.add(f);
+  signal?.addEventListener('abort', f.close, { once: true });
+  return f;
 }
 
 /**
@@ -510,23 +533,42 @@ ${target ? `exec ${q(target)} "$@"` : `echo ${q(`${tool}: not found (rig shim)`)
 export const anyFfmpeg = () => processes().filter((p) => p.name === 'ffmpeg').map((p) => p.pid);
 
 /**
+ * The load band's controller: inside [low, high] with a margin of `margin` (1) on each side, so that trials(), which discards
+ * any reading outside [low, high], keeps its trials. `step(load)` gives 'stop' when the load goes above high - margin (14 for
+ * 9-15) while running, 'continue' when it goes below low + margin (10) while stopped, else null.
+ */
+export function bandController({ low = 9, high = 15, margin = 1 } = {}) {
+  const c = { stopAbove: high - margin, continueBelow: low + margin, stopped: false };
+  c.step = (l) => {
+    if (!c.stopped && l > c.stopAbove) { c.stopped = true; return 'stop'; }
+    if (c.stopped && l < c.continueBelow) { c.stopped = false; return 'continue'; }
+    return null;
+  };
+  return c;
+}
+
+/**
  * `procs` busy processes, each its own process group (tracked, so they never outlive the rig), stopped and continued as a
- * whole to keep the 1-minute load within [low, high], as in Task 10b. `ready()` waits until the load is in the band.
+ * whole by bandController() to keep the 1-minute load inside [low, high]: stopped above 14, continued below 10 for 9-15.
+ * `ready()` waits until the load is inside the band.
  */
 export function loadBand({ procs = 8, low = 9, high = 15 } = {}) {
   const kids = Array.from({ length: procs }, () => track(spawn(process.execPath, ['-e', 'for(;;);'], { detached: true, stdio: 'ignore' })));
-  let stopped = false;
+  const control = bandController({ low, high });
   const signal = (s) => { for (const k of kids) { try { process.kill(-k.pid, s); } catch { /* gone */ } } };
   const timer = setInterval(() => {
-    const l = os.loadavg()[0];
-    if (!stopped && l > high) { signal('SIGSTOP'); stopped = true; }
-    else if (stopped && l < low + 1) { signal('SIGCONT'); stopped = false; }
+    const act = control.step(os.loadavg()[0]);
+    if (act === 'stop') signal('SIGSTOP');
+    else if (act === 'continue') signal('SIGCONT');
   }, 1000);
+  timer.unref?.();
   return {
     async ready(ms = 240_000) {
       const end = Date.now() + ms;
-      while (os.loadavg()[0] < low) {
-        if (Date.now() > end) throw new Error(`load did not reach ${low} within ${ms} ms: ${load()}`);
+      for (;;) {
+        const l = os.loadavg()[0];
+        if (l >= low && l <= high) return;
+        if (Date.now() > end) throw new Error(`load not inside ${low}-${high} within ${ms} ms: ${load()}`);
         await nap(2000);
       }
     },

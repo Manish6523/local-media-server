@@ -70,6 +70,7 @@ try {
   for (const x of p.all) await x.waitFor(isPlaying, 20_000);
   await onTimeline(p.all, p.watch, 20_000);
   const f = follow(p.watch);
+  cleanups.push(async () => f.close()); // ends with the soak, whatever happens
   const pgid = rig.pid();
 
   const began = Date.now();

@@ -25,7 +25,7 @@ import { ready as adapterReady } from './adapterPage.mjs';
 import { at, button, click, fill, inSync, isPlaying, rigUnder, says, startFilmCutter, video } from './ui.mjs';
 import {
   HIDDEN, MEMBERS, SLEEPS, aheadOf, errorOf, follow, forGood, gate, kbpsOf, key, loadBand, measure, nap, onTimeline,
-  press, redactor, say, screenAt, screenFrames, scrub, shows, startFront, stats, stoppedAt, trials, until, waitingSince, RUNS,
+  press, redactor, say, stopFollowing, screenAt, screenFrames, scrub, shows, startFront, stats, stoppedAt, trials, until, waitingSince, RUNS,
 } from './gate.mjs';
 
 /** Every wait of a run stops with it when the run goes over its limit (gate.mjs nap). */
@@ -52,7 +52,7 @@ function scenario(name, perRun, once, { runs = RUNS, lagLimit, redact } = {}) {
     const run = redact
       ? async (n) => { try { await once(n, rig); } catch (e) { const out = new Error(redact(String(e?.message ?? e))); out.stack = redact(String(e?.stack ?? out.message)); throw out; } }
       : (n) => once(n, rig);
-    await gate(name, run, { runs, lagLimit, perRun, cpuLag: () => rig.cpuLag(), after: () => R.sweep() });
+    await gate(name, run, { runs, lagLimit, perRun, cpuLag: () => rig.cpuLag(), after: () => { stopFollowing(); return R.sweep(); } });
   });
 }
 
@@ -218,26 +218,28 @@ scenario('a host refresh keeps the role; on the timeline within 8 s of playing a
 scenario('the host gone for good: a new host within 30-35 s, and playback never stops', 120_000, async () => {
   const p = await playing(five);
   const f = follow(p.watch);
-  const gone = Date.now();
-  await R.close(p.host);
-  let newHost = null;
-  const stood = [];
-  let asked = 0;
-  while (Date.now() - gone < 40_000) {
-    const s = await screenPosition(p.guest).catch(() => null);
-    if (!s || !s.playing) stood.push(Date.now() - gone);
-    if (newHost === null && Date.now() - asked > 500) {
-      asked = Date.now();
-      if ((await names(p.code)).includes('Guest*')) newHost = Date.now() - gone;
+  try {
+    const gone = Date.now();
+    await R.close(p.host);
+    let newHost = null;
+    const stood = [];
+    let asked = 0;
+    while (Date.now() - gone < 40_000) {
+      const s = await screenPosition(p.guest).catch(() => null);
+      if (!s || !s.playing) stood.push(Date.now() - gone);
+      if (newHost === null && Date.now() - asked > 500) {
+        asked = Date.now();
+        if ((await names(p.code)).includes('Guest*')) newHost = Date.now() - gone;
+      }
+      await sleep(200);
     }
-    await sleep(200);
-  }
-  const steps = f.stop();
-  say(`new host after ${newHost} ms`);
-  assert.ok(newHost !== null && newHost >= 30_000 && newHost <= 35_000, `new host after ${newHost} ms`);
-  assert.deepEqual(stood, [], 'the guest\'s picture stood still at these ms');
-  assert.ok(steps.every((s) => s.playing && s.intent && !s.gathering), `the timeline: ${JSON.stringify(steps)}`);
-  clean([p.guest]);
+    const steps = f.stop();
+    say(`new host after ${newHost} ms`);
+    assert.ok(newHost !== null && newHost >= 30_000 && newHost <= 35_000, `new host after ${newHost} ms`);
+    assert.deepEqual(stood, [], 'the guest\'s picture stood still at these ms');
+    assert.ok(steps.every((s) => s.playing && s.intent && !s.gathering), `the timeline: ${JSON.stringify(steps)}`);
+    clean([p.guest]);
+  } finally { f.close(); }
 });
 
 scenario('a guest at 60% of the bit rate: it stalls, the room waits at most 10 s per 60 s, the others stay on the timeline', 240_000, async (run, rig) => {
@@ -250,16 +252,18 @@ scenario('a guest at 60% of the bit rate: it stalls, the room waits at most 10 s
   await onTimeline([p.host], p.watch, 20_000);
   const since = await guest.eval('performance.timeOrigin + performance.now()');
   const f = follow(p.watch);
-  const { errors } = await measure([p.host], p.watch, 120_000);
-  f.stop();
-  const stalls = await waitingSince(guest, since);
-  const worst = f.worstWindow(60_000);
-  const s = stats(errors);
-  say(`60%: ${stalls} stalls of the guest, worst stall waiting ${worst} ms in 60 s, the host ${JSON.stringify(s)}`);
-  assert.ok(stalls > 0, 'the guest never stalled: the scenario proved nothing');
-  assert.ok(worst <= 10_000, `${worst} ms of stall waiting in 60 s`);
-  assert.ok(s.p95 <= 0.1, `the host: ${JSON.stringify(s)}`);
-  clean([p.host]);
+  try {
+    const { errors } = await measure([p.host], p.watch, 120_000);
+    f.stop();
+    const stalls = await waitingSince(guest, since);
+    const worst = f.worstWindow(60_000);
+    const s = stats(errors);
+    say(`60%: ${stalls} stalls of the guest, worst stall waiting ${worst} ms in 60 s, the host ${JSON.stringify(s)}`);
+    assert.ok(stalls > 0, 'the guest never stalled: the scenario proved nothing');
+    assert.ok(worst <= 10_000, `${worst} ms of stall waiting in 60 s`);
+    assert.ok(s.n > 0 && s.p95 <= 0.1, `the host: ${JSON.stringify(s)}`);
+    clean([p.host]);
+  } finally { f.close(); }
 });
 
 scenario('a guest 100 ms away each way: everyone on the timeline, pauses and seeks as everywhere', 180_000, async (run, rig) => {
@@ -279,28 +283,30 @@ scenario('a guest whose film stalls for 2 s every 15 s (asserted): the others st
   front.set({ kbps: Math.round(FIVE_KBPS * 1.1) }); // little read ahead, so that holding the film stalls it soon
   const p = await playing(five, { guestPages: [await page({ origin: front.origin })] });
   const f = follow(p.watch);
-  const hostErrors = [];
-  for (let cycle = 0; cycle < 5; cycle++) {
-    const began = Date.now();
-    const ahead = await aheadOf(p.guest);
-    assert.ok(ahead + 2 <= 25, `the guest has ${ahead.toFixed(1)} s read ahead: no 2 s stall can be made`);
-    const since = await p.guest.eval('performance.timeOrigin + performance.now()');
-    front.set({ hold: true });
-    const { errors } = await measure([p.host], p.watch, (ahead + 2) * 1000);
-    hostErrors.push(...errors);
-    front.set({ hold: false });
-    assert.ok(await waitingSince(p.guest, since) > 0, `cycle ${cycle + 1}: the guest did not stall`);
-    const back = await onTimeline([p.guest], p.watch, Math.max(3000, began + 15_000 + (ahead * 1000) - Date.now()))
-      .catch((e) => { throw new Error(`cycle ${cycle + 1}: the guest is not back before the next stall: ${e.message}`); });
-    say(`cycle ${cycle + 1}: held ${(ahead + 2).toFixed(1)} s, the guest on the timeline ${back} ms after`);
-    const rest = began + 15_000 + ahead * 1000 - Date.now();
-    if (rest > 0) hostErrors.push(...(await measure([p.host], p.watch, rest)).errors);
-  }
-  f.stop();
-  const s = stats(hostErrors);
-  assert.ok(s.p95 <= 0.1, `the host: ${JSON.stringify(s)}`);
-  assert.ok(f.worstWindow(60_000) <= 10_000, `${f.worstWindow(60_000)} ms of stall waiting in 60 s`);
-  clean(p.all);
+  try {
+    const hostErrors = [];
+    for (let cycle = 0; cycle < 5; cycle++) {
+      const began = Date.now();
+      const ahead = await aheadOf(p.guest);
+      assert.ok(ahead + 2 <= 25, `the guest has ${ahead.toFixed(1)} s read ahead: no 2 s stall can be made`);
+      const since = await p.guest.eval('performance.timeOrigin + performance.now()');
+      front.set({ hold: true });
+      const { errors } = await measure([p.host], p.watch, (ahead + 2) * 1000);
+      hostErrors.push(...errors);
+      front.set({ hold: false });
+      assert.ok(await waitingSince(p.guest, since) > 0, `cycle ${cycle + 1}: the guest did not stall`);
+      const back = await onTimeline([p.guest], p.watch, Math.max(3000, began + 15_000 + (ahead * 1000) - Date.now()))
+        .catch((e) => { throw new Error(`cycle ${cycle + 1}: the guest is not back before the next stall: ${e.message}`); });
+      say(`cycle ${cycle + 1}: held ${(ahead + 2).toFixed(1)} s, the guest on the timeline ${back} ms after`);
+      const rest = began + 15_000 + ahead * 1000 - Date.now();
+      if (rest > 0) hostErrors.push(...(await measure([p.host], p.watch, rest)).errors);
+    }
+    f.stop();
+    const s = stats(hostErrors);
+    assert.ok(s.n > 0 && s.p95 <= 0.1, `the host: ${JSON.stringify(s)}`);
+    assert.ok(f.worstWindow(60_000) <= 10_000, `${f.worstWindow(60_000)} ms of stall waiting in 60 s`);
+    clean(p.all);
+  } finally { f.close(); }
 });
 
 scenario('a frozen page for 60 s: back in the party and on the timeline 8 s after; the others never stop', 180_000, async () => {
@@ -506,18 +512,20 @@ scenario('a joiner mid-film: on the timeline within 8 s of playing; nobody else 
   const p = await playing(five);
   await sleep(20_000);
   const f = follow(p.watch);
-  const late = await page();
-  await R.knock(late, p.code, 'Late');
-  await p.host.waitFor(says('knocking to join'), 10_000);
-  await click(p.host, button('Approve'));
-  await late.waitFor(`${at(`/watch/${p.code}`)} && ${isPlaying}`, 15_000);
-  const from = await playedAt(late);
-  const { lastBad, samples } = await forGood(late, p.watch, from, 12_000);
-  say(`a joiner mid-film: on the timeline for good ${lastBad} ms after playing`);
-  assert.ok(lastBad <= 8000, samples.join(' '));
-  const steps = f.stop();
-  assert.ok(steps.every((s) => s.playing && !s.gathering), `the room waited for the joiner: ${JSON.stringify(steps)}`);
-  clean([...p.all, late]);
+  try {
+    const late = await page();
+    await R.knock(late, p.code, 'Late');
+    await p.host.waitFor(says('knocking to join'), 10_000);
+    await click(p.host, button('Approve'));
+    await late.waitFor(`${at(`/watch/${p.code}`)} && ${isPlaying}`, 15_000);
+    const from = await playedAt(late);
+    const { lastBad, samples } = await forGood(late, p.watch, from, 12_000);
+    say(`a joiner mid-film: on the timeline for good ${lastBad} ms after playing`);
+    assert.ok(lastBad <= 8000, samples.join(' '));
+    const steps = f.stop();
+    assert.ok(steps.every((s) => s.playing && !s.gathering), `the room waited for the joiner: ${JSON.stringify(steps)}`);
+    clean([...p.all, late]);
+  } finally { f.close(); }
 });
 
 scenario('a second party without a reload: nothing left of the first', 240_000, async () => {
@@ -568,19 +576,18 @@ scenario('three minutes of 50 fps: within 0.1 s on screen, host and guest agains
 // The rig knows it only as the symlink real-episode.mkv (its title in the app is "Rig real-episode.mkv"). Its own name, path
 // and the titles embedded in it are replaced in every failure of these scenarios before anything prints it (redactor).
 
-/** Everything that could name the real episode: its path, the parts of it, and the titles embedded in the file. */
+/** Everything that could name the real episode: its full paths (as given and resolved), and the titles embedded in the file. */
 function realSecrets() {
-  if (!real) return [];
+  if (!real) return {};
   const paths = [process.env.PARTY_REAL_EPISODE];
   try { paths.push(fs.realpathSync(process.env.PARTY_REAL_EPISODE)); } catch { /* unreadable: the scenario fails on it */ }
-  const parts = paths.flatMap((x) => [x, ...x.split('/'), path.basename(x, path.extname(x))]).filter((x) => x.length >= 3);
   let titles = [];
   try {
     const tags = JSON.parse(execFileSync('ffprobe', ['-v', 'quiet', '-show_entries', 'format_tags:stream_tags', '-of', 'json', real], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
     titles = [tags.format?.tags, ...(tags.streams ?? []).map((x) => x.tags)].filter(Boolean)
       .flatMap((t) => Object.entries(t).filter(([k]) => /title|show|album|comment|description/i.test(k)).map(([, v]) => String(v)));
   } catch { /* nothing read, nothing to hide beyond the path */ }
-  return [...parts, ...titles];
+  return { paths, titles };
 }
 const redactReal = redactor(realSecrets());
 
@@ -699,31 +706,33 @@ scenario('MUST: a stall of someone else marks no member still loading', 150_000,
   const p = await partyStarted(five, hostPage, [await page({ origin: staller.origin }), await page({ origin: late.origin })]);
   const { started } = p;
   const f = follow(p.watch);
-  await continueNow(p.host);
-  await until(() => p.watch.timeline().playing, 20_000);
-  const played = f.steps.findIndex((s) => s.playing);
-  await until(() => f.steps.some((s, i) => i > played && s.gathering), 12_000)
-    .catch(() => { throw new Error('harness: no stall wait happened: the scenario proved nothing'); });
-  // Guest1's status while the stall wait lasts; the last one seen is its status when the wait ended.
-  let loadingAtEnd;
-  await until(async () => { loadingAtEnd = await statusOf(hostPage, 'Guest1'); return p.watch.timeline().playing; }, 10_000);
-  const ended = Date.now() - started;
-  say(`the stall wait ended ${ended} ms after the start; Guest1 was ${loadingAtEnd} then`);
-  // Only a stall wait that ended while Guest1 was still expected (within the 15 s of the start, or still loading) can show
-  // whether it marks a member still loading.
-  if (!(ended < 15_000 || loadingAtEnd === 'loading')) {
-    throw new Error(`harness: the stall wait ended ${ended} ms after the start and Guest1 was ${loadingAtEnd}, not loading: the scenario proved nothing`);
-  }
-  late.cut(false);
-  const seen = new Set();
-  for (const end = Date.now() + 20_000; Date.now() < end; await sleep(250)) {
-    const s = await statusOf(hostPage, 'Guest1');
-    seen.add(s);
-    if (s === 'insync') break;
-  }
-  f.stop();
-  assert.ok(!seen.has('catchingUp'), `the member still loading was marked: ${[...seen]}`);
-  assert.ok(seen.has('insync'), `never in sync: ${[...seen]}`);
+  try {
+    await continueNow(p.host);
+    await until(() => p.watch.timeline().playing, 20_000);
+    const played = f.steps.findIndex((s) => s.playing);
+    await until(() => f.steps.some((s, i) => i > played && s.gathering), 12_000)
+      .catch(() => { throw new Error('harness: no stall wait happened: the scenario proved nothing'); });
+    // Guest1's status while the stall wait lasts; the last one seen is its status when the wait ended.
+    let loadingAtEnd;
+    await until(async () => { loadingAtEnd = await statusOf(hostPage, 'Guest1'); return p.watch.timeline().playing; }, 10_000);
+    const ended = Date.now() - started;
+    say(`the stall wait ended ${ended} ms after the start; Guest1 was ${loadingAtEnd} then`);
+    // Only a stall wait that ended while Guest1 was still expected (within the 15 s of the start, or still loading) can show
+    // whether it marks a member still loading.
+    if (!(ended < 15_000 || loadingAtEnd === 'loading')) {
+      throw new Error(`harness: the stall wait ended ${ended} ms after the start and Guest1 was ${loadingAtEnd}, not loading: the scenario proved nothing`);
+    }
+    late.cut(false);
+    const seen = new Set();
+    for (const end = Date.now() + 20_000; Date.now() < end; await sleep(250)) {
+      const s = await statusOf(hostPage, 'Guest1');
+      seen.add(s);
+      if (s === 'insync') break;
+    }
+    f.stop();
+    assert.ok(!seen.has('catchingUp'), `the member still loading was marked: ${[...seen]}`);
+    assert.ok(seen.has('insync'), `never in sync: ${[...seen]}`);
+  } finally { f.close(); }
 });
 
 // ---- carried from Task 10b: under a load of 9-15 (8 busy processes held in the band), load judged per trial

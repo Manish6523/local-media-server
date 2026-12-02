@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ffmpegShim, forGood, frameReading, gate, measure, nap, redactor, trials, until } from './gate.mjs';
+import { bandController, ffmpegShim, follow, forGood, frameReading, gate, measure, nap, redactor, stats, trials, until } from './gate.mjs';
+import { spawnSync } from 'node:child_process';
 
 /** A timeline at 10 s playing since `t0`, on a server clock equal to ours. */
 const watchAt = (t0, o = {}) => ({
@@ -118,8 +119,63 @@ test('frameReading: the last presented frame is the reading; none lately, or a p
   assert.throws(() => frameReading(r({ frame: null })), /no frame presented/);
 });
 
-test('redactor: every secret (path, name, name without extension, embedded titles) is replaced, and nothing else', () => {
-  const redact = redactor(['/media/Show/Some Ep.mkv', 'Some Ep.mkv', 'Some Ep', '', null, 'A Title: Part (1)']);
-  assert.equal(redact('at /media/Show/Some Ep.mkv: Some Ep and A Title: Part (1), 3 s'), 'at [real episode]: [real episode] and [real episode], 3 s');
-  assert.equal(redact('nothing secret 0.1 s'), 'nothing secret 0.1 s');
+test('redactor: the full paths, the base name, its stem and the title tags are replaced; common path parts are not', () => {
+  const redact = redactor({ paths: ['/home/u/media/Show/Some Ep.mkv', '/mnt/media/Show/Some Ep.mkv'], titles: ['A Title: Part (1)', '', null] });
+  assert.equal(redact('at /home/u/media/Show/Some Ep.mkv (/mnt/media/Show/Some Ep.mkv): Some Ep.mkv, Some Ep and A Title: Part (1), 3 s'),
+    'at [real episode] ([real episode]): [real episode], [real episode] and [real episode], 3 s');
+  assert.equal(redact('/home/u/.rig/media/x: home media Show u 0.1 s'), '/home/u/.rig/media/x: home media Show u 0.1 s');
+});
+
+test('gate: after its limit the limit is the error reported, even if the run rejects later', async () => {
+  await assert.rejects(gate('late', async () => {
+    try { await nap(10_000); } catch { await nap.plain(50); throw new Error('a later rejection'); }
+  }, { runs: 1, perRun: 100, cpuLag: () => 0 }), (e) => /over its limit of 100 ms/.test(e.message) && !/later rejection/.test(e.message));
+});
+
+test('follow: a run that throws while following ends, and its process can exit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vidlock-rig-follow-'));
+  try {
+    const file = path.join(dir, 'follows.test.mjs');
+    fs.writeFileSync(file, `import { test } from 'node:test';
+import { follow, gate } from ${JSON.stringify(new URL('./gate.mjs', import.meta.url).href)};
+const watch = { timeline: () => ({ rev: 1, playing: true, gathering: false, intent: true, position: 0, at: 0 }), serverNow: () => Date.now() };
+test('throws while following', async () => {
+  await gate('follows', async () => { follow(watch); throw new Error('scenario failed'); }, { runs: 1, cpuLag: () => 0 });
+});
+`);
+    const began = Date.now();
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT; // a plain node --test of its own, not a child of this one
+    const r = spawnSync(process.execPath, ['--test', file], { encoding: 'utf8', timeout: 15_000, env });
+    assert.notEqual(r.error?.code, 'ETIMEDOUT', `the process did not exit within 15 s:\n${r.stdout}`);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /scenario failed/);
+    assert.ok(Date.now() - began < 10_000, `took ${Date.now() - began} ms`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('follow: stop() ends it, and stopFollowing (the after hook) ends every one still on', async () => {
+  let asked = 0;
+  const watch = { timeline: () => { asked++; return { rev: 1 }; }, serverNow: () => Date.now() };
+  const { stopFollowing } = await import('./gate.mjs');
+  const a = follow(watch);
+  follow(watch);
+  a.stop();
+  stopFollowing();
+  const at = asked;
+  await nap(150);
+  assert.equal(asked, at, 'a follower still polls');
+});
+
+test('bandController: stops above 14 and continues below 10 (inside 9-15), with nothing in between', () => {
+  const c = bandController({ low: 9, high: 15 });
+  const script = [8, 12, 14, 14.2, 13, 11, 10.1, 9.9, 9.5, 12, 14.1];
+  assert.deepEqual(script.map((l) => c.step(l)), [null, null, null, 'stop', null, null, null, 'continue', null, null, 'stop']);
+  assert.deepEqual([c.stopAbove, c.continueBelow], [14, 10]);
+});
+
+test('stats: no values is n 0, and a p95 check with it fails', () => {
+  const s = stats([]);
+  assert.equal(s.n, 0);
+  assert.ok(!(s.n > 0 && s.p95 <= 0.1));
 });
