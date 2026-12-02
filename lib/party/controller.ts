@@ -69,6 +69,8 @@ const SEEK_COST_MAX = 8000;
 const PLAY_COST_MAX = 400;
 /** What starting after a seek tells of going on after one until that is known: no more than a TV leaves alone (ms). */
 const GUESS_MAX = 150;
+/** Starting after a wait ahead, until this device has shown what it costs (ms): measured in Chrome, 88 ms and 85 ms. */
+const FRESH_GUESS = 85;
 /** A seek that ends further away than this was lost, as when the film reloads. */
 const LANDED = 0.5;
 /** A browser's position runs ahead of its sound and picture at first: what it really cost shows after this long (ms). */
@@ -93,6 +95,8 @@ const AHEAD_SEEKS = 1.5;
 const AHEAD_MARGIN = 200;
 const AHEAD_MIN = 600;
 const AHEAD_MAX = 3000;
+/** Examples of a warm seek after which a TV's jump is aimed by them, as a still picture while the others play is off too. */
+const KNOWN_SEEKS = 3;
 /** A newer rev that has the timeline there within this (s) at the same moment keeps the wait. */
 const AHEAD_SAME = 0.02;
 /** Adding up floats. */
@@ -395,12 +399,17 @@ export class SyncController {
   /** ms; over AHEAD_MAX it is not worth waiting for. */
   private lead(): number {
     const seek = this.coldAt !== null ? this.coldSeekCost.value(this.seekCost) : this.seekCost.value();
-    return Math.max(AHEAD_MIN, seek * AHEAD_SEEKS + this.freshCost.value() + AHEAD_MARGIN);
+    return Math.max(AHEAD_MIN, seek * AHEAD_SEEKS + this.aheadStartCost() + AHEAD_MARGIN);
+  }
+
+  /** What starting after the wait ahead (a seek) costs: as learned, or else the guess. */
+  private aheadStartCost(): number {
+    return this.freshCost.count() ? this.freshCost.value() : Math.min(GUESS_MAX, FRESH_GUESS);
   }
 
   /**
-   * Started when the timeline is at its place, less what starting costs. A seek not done by then is aimed once more;
-   * the second is played on as it is, which then plays when it is done. A stall: as before. Null while it waits, else
+   * Started when the timeline is at its place, less what starting costs. A seek not done by then and not loading is aimed
+   * once more; one that loads, or the second, is played on as it is, which then plays when it is done. A stall: as before. Null while it waits, else
    * whether it was placed.
    */
   private waitAhead(target: Target): boolean | null {
@@ -410,12 +419,14 @@ export class SyncController {
       this.ahead = null;
       return this.seekTo(target);
     }
-    if (target.now < ahead.due - this.startCost() - EPSILON) {
+    if (target.now < ahead.due - this.aheadStartCost() - EPSILON) {
       if (!adapter.paused() && !adapter.ended()) this.pausePlayer(); // started by someone else
       return null;
     }
     const isThere = this.isLoaded() && !this.seek && !adapter.seeking();
-    if (!isThere && !ahead.again) {
+    // A seek still loading is let finish (another would start the loading over); one that shows nothing is aimed again.
+    const isLoading = this.seek !== null && this.stuck?.what === this.seek && this.stuck.since > this.seek.at;
+    if (!isThere && !isLoading && !ahead.again) {
       this.placeAhead(target, true);
       return null;
     }
@@ -506,7 +517,8 @@ export class SyncController {
       if (!this.seek && Math.abs(this.offBy(target)) <= PLACE_PLAYING) return false;
     } else if (adapter.stalled() && !adapter.isBuffered(this.aim(target))) return false;
     this.setRate(1);
-    if (!(isStuck ? this.seekTo(target) : this.placeAhead(target))) return false;
+    const isKnown = !adapter.canChangeRate && this.coldAt === null && this.seekCost.count() >= KNOWN_SEEKS;
+    if (!(isStuck || isKnown ? this.seekTo(target) : this.placeAhead(target))) return false;
     if (isStuck) this.drifting.escaped(now);
     else this.drifting.jumped(now);
     return true;
@@ -819,7 +831,7 @@ export class SyncController {
     const now = server + this.o.delayMs();
     const cost = this.startCost();
     let next = this.o.queue.nextChangeAfter(now) ?? Infinity;
-    if (this.ahead) next = Math.min(next, Math.max(now, this.ahead.due - cost));
+    if (this.ahead) next = Math.min(next, Math.max(now, this.ahead.due - this.aheadStartCost()));
     const target = this.target();
     const play = target && this.nextPlay(target);
     if (play && play.at - cost > now) next = Math.min(next, play.at - cost);
