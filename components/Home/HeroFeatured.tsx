@@ -161,13 +161,13 @@ export default function HeroFeatured({ items, enableOnboarding = false }: { item
           {/* Title */}
           <h1
             key={`title-${currentItem.id}`}
-            className="text-4xl md:text-6xl lg:text-7xl font-bold text-white leading-[0.95] tracking-tight mb-4 animate-in fade-in slide-in-from-bottom-4 duration-700"
+            className="text-4xl md:text-6xl text-shadow-lg lg:text-7xl font-bold text-white leading-[0.95] tracking-tight mb-4 animate-in fade-in slide-in-from-bottom-4 duration-700"
           >
             {currentItem.title}
           </h1>
 
           {/* Metadata */}
-          <div className="flex items-center gap-3 text-sm text-white/40 font-medium mb-4 flex-wrap animate-in fade-in slide-in-from-bottom-3 duration-700 delay-100">
+          <div className="flex items-center gap-3 text-shadow-md text-sm text-white/40 font-medium mb-4 flex-wrap animate-in fade-in slide-in-from-bottom-3 duration-700 delay-100">
             {currentItem.year && <span>{currentItem.year}</span>}
             {currentItem.rating && (
               <>
@@ -204,7 +204,7 @@ export default function HeroFeatured({ items, enableOnboarding = false }: { item
 
           {/* Overview */}
           {currentItem.overview && (
-            <p className="text-sm text-white/35 line-clamp-2 max-w-lg leading-relaxed mb-6 animate-in fade-in slide-in-from-bottom-2 duration-700 delay-200">
+            <p className="text-sm text-white/35 text-shadow-sm line-clamp-2 max-w-lg leading-relaxed mb-6 animate-in fade-in slide-in-from-bottom-2 duration-700 delay-200">
               {currentItem.overview}
             </p>
           )}

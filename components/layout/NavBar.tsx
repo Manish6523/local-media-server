@@ -200,16 +200,15 @@ export default function NavBar() {
   return (
     <>
       {/* ═══ DESKTOP TOP NAV ═══ */}
+      <div
+        className={`${isDetailPage ? "hidden" : "block"} fixed top-0 left-0 right-0 h-28 z-40 pointer-events-none bg-gradient-to-b from-black/75 via-black/35 to-transparent`}
+        aria-hidden="true"
+      />
       <header
-        className={`${isDetailPage ? "hidden" : "flex"} fixed top-0 left-0 right-0 z-50 items-center justify-between px-4 md:px-6 lg:px-8 py-3 transition-all duration-500 ${
-          scrolled
-            // ? "bg-background/60 backdrop-blur-2xl border-b border-white/[0.04] shadow-lg shadow-black/10"
-            ? "bg-transparent"
-            : "bg-transparent"
-        }`}
+        className={`${isDetailPage ? "hidden" : "flex"} fixed top-0 left-0 right-0 z-50 items-center justify-between px-4 md:px-6 lg:px-8 py-3 transition-all duration-500`}
       >
         {/* Logo */}
-        <Link href="/" style={NAV_GLASS_STYLE} className="flex items-center gap-2.5 group shrink-0 glass-md px-4 py-1.5 rounded-full">
+        <Link href="/" style={NAV_GLASS_STYLE} className="text-shadow-lg flex items-center gap-2.5 group shrink-0 glass-md px-4 py-1.5 rounded-full">
           <img 
             src="/logo.png" 
             alt="VidLock Logo" 
@@ -230,12 +229,12 @@ export default function NavBar() {
                 href={link.href}
                 className={`relative flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-all duration-300 ${
                   isActive
-                    ? "bg-white/10 text-white shadow-sm"
-                    : "text-white/50 hover:text-white/80 hover:bg-white/[0.10]"
+                    ? "bg-white/15 text-white shadow-sm"
+                    : "text-white/75 hover:text-white hover:bg-white/[0.12]"
                 }`}
               >
-                <link.icon className="w-4 h-4" />
-                <span className="hidden lg:inline">{link.label}</span>
+                <link.icon className="w-4 h-4 drop-shadow" />
+                <span className="hidden lg:inline text-shadow-lg">{link.label}</span>
                 {isActive && (
                   <span className="absolute -bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-violet-400 shadow-[0_0_6px_rgba(139,92,246,0.6)]" />
                 )}
