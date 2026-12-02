@@ -322,7 +322,7 @@ export function usePlayer(
         showStreamToastMessage("Direct playback unsupported. Switched to HLS transcode.");
         const currentPos = isFinite(v.currentTime) && v.currentTime > 0
           ? v.currentTime
-          : state.currentTime;
+          : progressRef.current.currentTime;
 
         pendingDirectSeekTimeRef.current = null;
         setTranscodeStartTime(Math.floor(currentPos));
@@ -365,7 +365,8 @@ export function usePlayer(
       v.removeEventListener("volumechange", onVolumeChange);
       v.removeEventListener("error", onError);
     };
-  }, [exactDuration, isParty, needsTranscode, streamMode, transcodeStartTime, showStreamToastMessage, state.currentTime]);
+  // Not bound anew with every time update: an event that falls between is lost (seen: a pause never seen, under load).
+  }, [exactDuration, isParty, needsTranscode, streamMode, transcodeStartTime, showStreamToastMessage]);
 
   // ---- Controls auto-hide ----
   const resetControlsTimer = useCallback(() => {
