@@ -462,6 +462,7 @@ export class PartyRoom {
   /** Start, seek, media, stalls, and play that must wait: a room that wants to play first waits at the target. */
   private go(next: Timeline, now: number, kind: GatherKind): void {
     // A declined stall was judged at the old place or moment (the film ending first, the budget): judge it again.
+    // This matters only for clients that report stalled while paused or waiting; real adapters do not.
     if (kind !== 'stall') for (const m of this.seats.all()) m.stallDeclined = false;
     if (!next.intent) {
       this.publish(next);
@@ -470,7 +471,7 @@ export class PartyRoom {
     const held: Timeline = { ...next, playing: false, gathering: true };
     const there = this.seats.connected().filter((m) => kind === 'start' || m.loaded || this.gathering.isExpected(m, now));
     this.gathering.begin(now, held.rev, kind, there.map((m) => m.id));
-    this.gathering.allowLoading();
+    this.gathering.allowLoading(now, there);
     if (this.gathering.evaluate(now, this.seats.all(), held) === 'waiting') {
       this.publish(held);
       return;

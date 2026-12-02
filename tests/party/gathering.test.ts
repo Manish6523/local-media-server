@@ -1575,6 +1575,22 @@ test('fuzz: rev, position, gather limits, one host, intent', () => {
       const seen = new Map<string, Seen>();
       const inside = (w.room as unknown as { gathering: { caused(id: string, now: number): void } }).gathering;
       const caused = inside.caused.bind(inside);
+      // 12a: no seek, play or stall wait marks a member that was still loading when it began.
+      type Inner = { wait: { kind: string; from: number; present: Set<string> } | null; expected: Map<string, number>; begin(...a: unknown[]): void; mark(id: string, now: number): void };
+      const inner = inside as unknown as Inner;
+      const loadersAt = new WeakMap<object, Set<string>>();
+      const begin = inner.begin.bind(inner);
+      inner.begin = (...a: unknown[]) => {
+        begin(...a);
+        const wt = inner.wait;
+        if (wt && !loadersAt.has(wt)) loadersAt.set(wt, new Set([...wt.present].filter((id) => (inner.expected.get(id) ?? -Infinity) > w.now())));
+      };
+      const mark = inner.mark.bind(inner);
+      inner.mark = (id, at) => {
+        const wt = inner.wait;
+        if (wt && wt.kind !== 'start') assert.ok(!loadersAt.get(wt)?.has(id), `seed ${seed}: ${wt.kind} wait marked loader ${id} at ${at}`);
+        mark(id, at);
+      };
       inside.caused = (id, at) => {
         const s = seen.get(id);
         assert.ok(s?.along && s.since !== null && at - s.since >= 1000, `seed ${seed}: ${id} ${JSON.stringify(s)} at ${at}`);
@@ -1616,6 +1632,16 @@ test('fuzz: rev, position, gather limits, one host, intent', () => {
       if (a.ok && a.type === 'pause') assert.equal(g.intent, false, where);
       assert.equal(g.w.latest().intent, g.intent, where);
       if (g.wait) assert.ok(g.w.now() - g.wait.from <= g.wait.limit, `${where} waits on`);
+      { // 12a: a seek or play wait past 5 s is held by a present loader that is active and heard from
+        const inner = (g.w.room as unknown as { gathering: { wait: { kind: string; from: number; present: Set<string> } | null; expected: Map<string, number> } }).gathering;
+        const wt = inner.wait;
+        const now = g.w.now();
+        if (wt && (wt.kind === 'seek' || wt.kind === 'play') && now - wt.from > 5250) {
+          const all = (g.w.room as unknown as { seats: { all(): { id: string; socketId: string | null; heardAt: number; report: Report | null }[] } }).seats.all();
+          assert.ok(all.some((m) => wt.present.has(m.id) && (inner.expected.get(m.id) ?? -Infinity) > now && m.socketId !== null
+            && !m.report?.hidden && !m.report?.blocked && now < m.heardAt + 3000), `${where}: ${wt.kind} wait held ${now - wt.from} ms by nobody loading`);
+        }
+      }
       assert.ok(g.w.hosts().length <= 1, where);
       const waiting = waitedFor(g.w);
       if (!g.w.latest().gathering) assert.deepEqual(waiting, [], where);
@@ -1726,6 +1752,8 @@ test('12a: once every active loader has loaded, the long limit is dropped: 5 s f
   assert.equal(state(w), WAITING);
   w.advance(seekAt + 5000 - w.now());
   assert.equal(state(w), PLAYING);
+  w.ready(host, guest, obs);
+  assert.equal(status(w, obs), 'insync', 'loading when the wait began: not marked');
 
   const late = seekSoonAfterStart({});         // loaded after the 5 s: plays on at once
   late.w.live(7000, [[late.host, {}], [late.guest, {}], [late.obs, unloaded]]);
@@ -1733,6 +1761,9 @@ test('12a: once every active loader has loaded, the long limit is dropped: 5 s f
   late.w.report(late.obs, slow);
   late.w.advance(250);
   assert.equal(state(late.w), PLAYING);
+  late.w.ready(late.host, late.guest, late.obs);
+  assert.equal(status(late.w, late.obs), 'insync', 'it held the wait by right: not marked');
+  assert.equal(status(late.w, late.guest), 'insync');
 });
 
 test('12a: a stall wait caused by someone else does not mark a member still loading', () => {

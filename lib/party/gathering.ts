@@ -21,6 +21,8 @@ interface Wait {
   marks: boolean;
   /** A seek or play that also lasts while present members still load, as long as they are active. */
   forLoading: boolean;
+  /** Present and still loading when it began: only a start wait holds that against them. */
+  loaders: Set<string>;
 }
 
 /** What the room remembers about a weak member, also while it is away. */
@@ -66,7 +68,7 @@ export class Gathering {
     const limit = kind === 'start' ? LOAD_LIMIT : kind === 'stall' ? Math.min(GATHER_LIMIT, this.stallBudget(now)) : GATHER_LIMIT;
     this.wait = {
       kind, firstRev: rev, rev, from: now, deadline: now + limit, present: new Set(expected),
-      marks: kind !== 'stall' || limit >= GATHER_LIMIT, forLoading: false,
+      marks: kind !== 'stall' || limit >= GATHER_LIMIT, forLoading: false, loaders: new Set(),
     };
   }
 
@@ -95,11 +97,15 @@ export class Gathering {
   }
 
   /**
-   * A seek or play while members still load leaves them the rest of their time, while they are active and
-   * heard from. Once they have loaded it has its own limit again.
+   * Right after `begin`. A seek or play while members still load leaves them the rest of their time, while they are
+   * active and heard from. Once they have loaded it has its own limit again, but whoever was loading is not marked
+   * by it (nor by a stall wait): loading is held against them only by a start.
    */
-  allowLoading(): void {
-    if (this.wait?.kind === 'seek' || this.wait?.kind === 'play') this.wait.forLoading = true;
+  allowLoading(now: number, members: Member[]): void {
+    const { wait } = this;
+    if (!wait || wait.kind === 'start') return;
+    if (wait.kind !== 'stall') wait.forLoading = true;
+    for (const m of members) if (wait.present.has(m.id) && this.isExpected(m, now)) wait.loaders.add(m.id);
   }
 
   cancel(now: number): void {
@@ -120,7 +126,7 @@ export class Gathering {
     const { wait } = this;
     if (wait?.marks) {
       for (const m of members) {
-        if (this.isWaitingFor(m, now, t) && (wait.kind === 'start' || !this.isExpected(m, now))) this.mark(m.id, now);
+        if (this.isWaitingFor(m, now, t) && (wait.kind === 'start' || !wait.loaders.has(m.id))) this.mark(m.id, now);
       }
     }
     this.cancel(now);
