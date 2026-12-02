@@ -126,7 +126,7 @@ Tests owned by tasks (not RF lines): a cross-site `POST /api/config` turning the
 
 ### Task 4: Standalone gate pages
 
-**Files:** Create `gate/join.html`, `gate/watch.html`, `gate/gate.css` (hand-written, no Tailwind runtime), `gate/join.js`, `gate/watch.js` (plain ES2019 scripts on `window.VidlockParty`); Test `tests/party/gatePages.test.ts` (ES2019 parse with acorn, no remote URLs), rig `tests/party/rig/gate.test.mjs` (written now, run in Task 7)
+**Files:** Create `gate/join.html`, `gate/watch.html`, `gate/gate.css` (hand-written, no Tailwind runtime), `gate/join.js`, `gate/watch.js` (plain ES2019 scripts on `window.VidlockParty`); Test `tests/party/gatePages.test.ts` (ES2019 parse with acorn, no remote URLs), rig `tests/party/rig/gate.test.mjs` (written now, run in Task 8)
 
 **Interfaces:**
 - Both pages load `/g/static/party.js`, (watch only) `/g/static/hls.min.js`, `/g/static/gate.css`, their own script; nothing else; they talk only to `/socket.io/` and `/g/*` on their own origin.
