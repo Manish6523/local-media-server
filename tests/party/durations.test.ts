@@ -108,6 +108,20 @@ test('the real ffprobe: a 2 s file whose name looks like an option, and one that
   }
 });
 
+test('durations from a shared cache: seconds(file) is used instead of ffprobe; after close() it is not asked', async () => {
+  const asked: string[] = [];
+  const d = probedDurations({ ffprobe: '/nowhere/ffprobe', fileOf: (id) => (id === 1 ? __filename : path.join(__dirname, 'probe.test.ts')), seconds: async (file) => { asked.push(file); return 42; } });
+  assert.equal(d.durationOf(1), 0);
+  for (let i = 0; i < 100 && !d.durationOf(1); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(d.durationOf(1), 42);
+  assert.deepEqual(asked, [__filename]);
+  d.close();
+  assert.equal(d.durationOf(2), 0);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(d.durationOf(2), 0, 'closed: the probe rejects, so the title stays unknown');
+  assert.deepEqual(asked, [__filename], 'seconds() is not called once closed');
+});
+
 test('a missing ffprobe is a failure like any other', async () => {
   const d = probedDurations({ ffprobe: '/nowhere/ffprobe', fileOf: () => __filename });
   assert.equal(d.durationOf(1), 0);

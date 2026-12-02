@@ -10,7 +10,7 @@ import { clearProbeCache, codecString, keyframeBefore, probe, setProbeExecFile, 
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vidlock-probe-'));
 // A name that looks like an option, as a file in the library may.
-const clip = path.join(dir, '-clip "a".mkv');
+const clip = path.join(dir, "-clip 'a'.mkv");
 const FPS = 25;
 const GOP = 2; // seconds
 
