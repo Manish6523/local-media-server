@@ -1,33 +1,25 @@
 'use strict';
-/* Development-only browser tests. Uses actual server.ts party handlers in an
-   isolated in-memory server, fixture media, and a mocked video pipeline. */
-const fs = require('fs'), path = require('path'), http = require('http'), vm = require('vm'), assert = require('assert');
+/* Development-only browser tests. Fixture media, a plain Socket.IO server and a mocked video pipeline. The party part,
+   which ran handlers sliced out of the old server.ts, went with those handlers (the server speaks party:* now). */
+const fs = require('fs'), path = require('path'), http = require('http'), assert = require('assert');
 const serverRoot = process.env.VIDLOCK_SERVER_SOURCE;
 const runtime = process.env.VIDLOCK_NODE_MODULES;
 if (!serverRoot || !runtime) throw new Error('Set VIDLOCK_SERVER_SOURCE and VIDLOCK_NODE_MODULES.');
 const { chromium } = require(path.join(runtime, 'playwright'));
 const { Server } = require(path.join(serverRoot, 'node_modules/socket.io'));
-const { io: client } = require(path.join(serverRoot, 'node_modules/socket.io-client'));
-const ts = require(path.join(serverRoot, 'node_modules/typescript'));
 const root = path.resolve(__dirname, '..');
 const media = Array.from({ length: 40 }, (_, n) => ({ id: n + 1, title: n < 2 ? 'The Long Way Home' : 'Collection ' + (n + 1),
   type: n < 2 ? 'show' : 'movie', year: 2024, season: 1, episode_start: n + 1, filename: 'Episode ' + (n + 1),
   genres: n % 2 ? 'Drama, Adventure' : 'Science Fiction, Drama', poster: '/posters/fixture.svg', backdrop: '/posters/fixture.svg',
   overview: 'A journey through distant places, unexpected friendships, and the stories that bring us home.',
   runtime: 60, exactDuration: 3600, watch_progress: n === 0 ? 120 : 0, available: 1 }));
-const progress = [], traffic = [];
+const progress = [];
 let server, io, browser;
-const sockets = [];
 function respond(res, status, type, body) { res.writeHead(status, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' }); res.end(body); }
 function json(res, data) { respond(res, 200, 'application/json', JSON.stringify(data)); }
-function ack(socket, event, data) { return new Promise(resolve => socket.emit(event, data, resolve)); }
 async function poll(test, label) {
   for (let n = 0; n < 80; n++) { if (await test()) return; await new Promise(r => setTimeout(r, 50)); }
   throw new Error('Timed out: ' + label);
-}
-async function connect(base) {
-  const socket = client(base); sockets.push(socket);
-  await new Promise(resolve => socket.on('connect', resolve)); return socket;
 }
 async function main() {
   server = http.createServer((req, res) => {
@@ -53,15 +45,6 @@ async function main() {
     respond(res, 200, file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html', fs.readFileSync(file));
   });
   io = new Server(server, { cors: { origin: '*' } });
-  io.on('connection', socket => socket.onAny((event, data) => traffic.push({ event, data })));
-  // Execute precisely the room storage, ready logic, and event registrations
-  // from the supplied server; never execute its Next startup or cache cleanup.
-  const source = fs.readFileSync(path.join(serverRoot, 'server.ts'), 'utf8');
-  const helpers = source.slice(source.indexOf('const rooms ='), source.indexOf('// ─── Boot'));
-  const handlers = source.slice(source.indexOf('  io.on("connection"'), source.indexOf('  const PORT ='));
-  assert(helpers && handlers, 'Server handler anchors must exist');
-  const compiled = ts.transpileModule(helpers + '\n' + handlers, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  vm.runInNewContext(compiled, { io, console: { log() {}, warn() {} }, setTimeout, clearTimeout, setInterval, clearInterval });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ executablePath: process.env.VIDLOCK_CHROME || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', headless: true });
@@ -123,47 +106,13 @@ async function main() {
   assert.equal(await page.locator('.player-overlay').isVisible(), false, 'Pointer X hides controls');
   await page.keyboard.press('Escape'); await page.waitForSelector('.detail-top');
   await poll(() => progress.length > 0, 'progress save'); assert.equal(progress[0].method, 'PUT'); assert.equal(progress[0].body.currentTime, 130);
-  // Host TV room, real protocol guest, chat, approvals, host-only playback.
-  await page.getByRole('button', { name: 'Watch Party', exact: true }).last().click();
-  await page.getByRole('button', { name: 'Create party for this title' }).click(); await page.waitForSelector('.room-code');
-  const code = await page.locator('.room-code').textContent(); assert(/^[A-Z0-9]{6}$/.test(code));
-  const guest = await connect(base); const joined = await ack(guest, 'join-room', { roomCode: code, guestName: 'Phone' }); assert.equal(joined.success, true);
-  guest.on('playback-sync', data => { if (data.type === 'seek') setTimeout(() => guest.emit('member-ready', { roomCode: code }), 100); });
-  await page.getByRole('button', { name: 'Start watching', exact: true }).click(); await page.waitForSelector('video');
-  await poll(() => traffic.some(t => t.event === 'playback-event' && t.data.type === 'play'), 'host play emitted');
-  await page.keyboard.press('ArrowRight');
-  await poll(() => traffic.some(t => t.event === 'playback-event' && t.data.type === 'seek'), 'host seek emitted');
-  await page.waitForTimeout(300);
-  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 406 })));
-  await page.locator('#modal input').fill('Hello from TV'); await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.chat-log').textContent.indexOf('Hello from TV') >= 0);
-  const late = await connect(base); const pending = await ack(late, 'join-room', { roomCode: code, guestName: 'Late friend' }); assert.equal(pending.status, 'pending');
-  await page.getByRole('button', { name: 'Allow', exact: true }).waitFor();
-  const approved = new Promise(resolve => late.once('join-approved', resolve));
-  await page.getByRole('button', { name: 'Allow', exact: true }).click(); assert.equal((await approved).mediaId, 1);
-  await page.keyboard.press('ArrowUp'); await page.getByRole('button', { name: 'Exit player', exact: true }).click(); await page.waitForSelector('.detail-top');
-  guest.disconnect(); late.disconnect();
-  // Join a web-hosted room as TV guest; verify it cannot emit host controls.
-  const host = await connect(base); const created = await ack(host, 'create-room', { mediaId: 1, hostName: 'Web host' });
-  await page.getByRole('button', { name: 'Watch Party', exact: true }).last().click();
-  await page.locator('#modal input').nth(1).fill(created.roomCode);
-  await page.getByRole('button', { name: 'Join room', exact: true }).click(); await page.waitForSelector('.room-code');
-  host.emit('party-started', { roomCode: created.roomCode }); await page.waitForSelector('video'); await page.waitForTimeout(100);
-  const count = traffic.filter(t => t.event === 'playback-event').length;
-  await page.keyboard.press('ArrowRight'); await page.waitForTimeout(100);
-  assert.equal(traffic.filter(t => t.event === 'playback-event').length, count, 'Guest cannot emit playback');
-  host.emit('playback-event', { roomCode: created.roomCode, type: 'seek', currentTime: 300 });
-  await poll(() => page.evaluate(() => VidLock.position() === 300), 'guest seek synchronization');
-  await poll(() => traffic.some(t => t.event === 'member-ready' && t.data.roomCode === created.roomCode), 'guest readiness');
-  await page.keyboard.press('Escape'); await page.waitForSelector('.detail-top');
   await page.getByRole('button', { name: 'Back to library' }).click(); await page.waitForSelector('.hero');
   await page.waitForFunction(() => document.getElementById('toast').classList.contains('hidden'));
   await page.screenshot({ path: path.join(root, 'tests/home-preview.png') });
   assert.deepEqual(errors, []);
-  console.log('PASS: config, catalog, ' + (process.env.VIDLOCK_PLAYER_UI_ONLY ? 'home scrolling skipped, ' : 'D-pad scrolling, ') + 'hero focus pause, player close (remote/pointer), popup focus retention, icon stroke, episodes, resume, seek, audio HLS offset, subtitles, progress PUT, real server party create/join/approve/chat/sync/readiness/host-only controls.');
+  console.log('PASS: config, catalog, ' + (process.env.VIDLOCK_PLAYER_UI_ONLY ? 'home scrolling skipped, ' : 'D-pad scrolling, ') + 'hero focus pause, player close (remote/pointer), popup focus retention, icon stroke, episodes, resume, seek, audio HLS offset, subtitles, progress PUT.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
-  sockets.forEach(s => s.disconnect());
   if (browser) await browser.close();
   if (io) await new Promise(resolve => io.close(resolve));
   if (server && server.listening) await new Promise(resolve => server.close(resolve));

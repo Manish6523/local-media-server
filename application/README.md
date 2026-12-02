@@ -69,21 +69,9 @@ Subtitles use the returned WebVTT endpoints, rendered as plain text against abso
 
 ## Watch parties
 
-Choose Watch Party on Home, enter your name, then select a title to create a room or enter a six-character room code to join. The server generates the code. Share the displayed code with phone/web clients. A host chooses Start watching; guests wait in the lobby. The TV supports late join approval, rejection, cancellation, reconnect, host transfer, buffering readiness, and chat. A show party is tied to one playable episode ID, matching the server.
+**This app's watch party no longer works with the current server.** The server replaced the old events (`create-room`, `join-room`, `playback-event`, `member-ready`, `chat-message`, `rejoin-room`, ...) with the `party:*` protocol, version 2 (`PROTOCOL` in `lib/party/protocol.ts`): the server owns a timeline `{ rev, mediaId, playing, intent, gathering, position, at, duration }`, clients follow it with their own sync controller, report how they play every second, and reconnect by a member token instead of a name. A socket that does not send `auth: { protocol: 2 }` is answered `update` on every party event, so this app is told to update. See DOCUMENTATION.md, sections 10 and 16, for the events.
 
-The client uses the server's exact payloads:
-
-```js
-socket.emit('create-room', {mediaId: 123, hostName: 'TV-1234'}, callback);
-socket.emit('join-room', {roomCode: 'ABC234', guestName: 'TV-1234'}, callback);
-socket.emit('playback-event', {roomCode: 'ABC234', type: 'seek', currentTime: 120});
-socket.emit('member-ready', {roomCode: 'ABC234'});
-socket.emit('chat-message', {roomCode: 'ABC234', text: 'Hello'});
-```
-
-Playback comes from `playback-sync`, `sync-tick`, `waiting-for-ready`, and `all-ready`; chat arrives as `new-message`. Only the host emits playback commands. Remote changes never echo as new commands. Play scheduling uses the server's timestamps with a ping-derived clock offset, while periodic sync corrects drift above two seconds. This is event synchronization, not frame-accurate playback. There is no WebRTC or microphone access.
-
-The server has no `leave-room` handler; leaving disconnects the socket so its existing disconnect cleanup runs. Reconnect uses `rejoin-room` with the same name and accepts the role returned by the server. If disconnect removed the last member, the server deleted the room and it cannot be restored. Use distinct member names because the server's rejoin lookup is name-based.
+Watch party support for the TV comes in plan 3 (`docs/superpowers/plans/`), in `new-webos-build`. This webOS 3.x app (`webos-app`) does not get the new party (design, section 2).
 
 ## Server changes applied with approval
 
@@ -209,7 +197,7 @@ For your no-build, ES5-only requirement, this custom focus manager is a good fit
 
 ## Validation and limits
 
-`tests/check.cjs` parses all shipped JavaScript, including Socket.IO, with `ecmaVersion: 5` and verifies API mappings and scoped CORS. `tests/browser.cjs` runs a headless 1920×1080 browser against fixture media and your actual server.ts room handlers extracted into an isolated server. It covers configuration, rows, D-pad scrolling, hero focus pause, episodes, resume, seeking, audio offsets, subtitles, PUT progress, party creation/join/approval/chat/sync/readiness, and host-only controls. Video APIs are mocked: this suite does not test codecs or TV media decoding. `tests/hls-retention.cjs` checks concurrent encoder retention and idle cleanup using the actual patched route with mocked filesystem/process dependencies.
+`tests/check.cjs` parses all shipped JavaScript, including Socket.IO, with `ecmaVersion: 5` and verifies API mappings and scoped CORS. `tests/browser.cjs` runs a headless 1920×1080 browser against fixture media and a plain Socket.IO server. It covers configuration, rows, D-pad scrolling, hero focus pause, episodes, resume, seeking, audio offsets, subtitles and PUT progress. Its party part, which ran handlers sliced out of the old server.ts, was removed with those handlers. Video APIs are mocked: this suite does not test codecs or TV media decoding. `tests/hls-retention.cjs` checks concurrent encoder retention and idle cleanup using the actual patched route with mocked filesystem/process dependencies.
 
 On this machine, the development-only test commands are:
 

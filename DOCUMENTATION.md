@@ -187,30 +187,18 @@ Each transcode route (`/api/transcode`, `/api/hls/...`) builds its FFmpeg argv d
 
 ## 10. Watch Party (LAN Co-Watching)
 
-Anyone on the same network can join a party by typing `/join/<roomCode>` or scanning the host's QR code.
+Anyone on the same network can join with the invite link (the server's LAN address, never `localhost`) or by typing `/join/<roomCode>`.
 
-### Lifecycle
+### How it works
+- **The server owns the timeline** `{ rev, mediaId, playing, intent, gathering, position, at, duration }`. Every client, host included, follows it; the host only sends intents (`play`, `pause`, `seek`, `continue`, `waitForAll`, `media`). `rev` orders everything; an older timeline is ignored.
+- **Clock**: each client keeps one estimate of the server's clock (8 pings on connect, then one every 10 s, best of the last 16), outside any page, so it survives navigation.
+- **Sync controller** (`lib/party/controller.ts`): the only thing that plays, pauses or seeks the video in a party. It corrects drift by speed (±5%, pitch kept) up to 0.5 s and by a jump above that; a timer fires at each command's own moment.
+- **Reports and waiting**: every client reports its position, buffer and state (at once on a change, otherwise every second). After a start or seek the room waits ("gathering") until every active member is ready, at most 5 s (15 s while a title loads); the host can press **Continue now**. Weak members are marked *catching up* and not waited for; the host can press **Wait for everyone**.
+- **Identity**: joining gives a random member token (kept in `sessionStorage`); a refresh or a network drop keeps seat and role for 30 s, the token works for 10 minutes. The host can hand over the role (**Make host**).
+- **Screens**: per-member state dot (in sync, loading, catching up, reconnecting, needs a tap, in the background, can't play), invite link with Copy (works on plain `http://192.168…` too), "Resume from …" / "Start over" for a half-watched title, **Next episode** for a series (the room stays), and a **Sync delay** setting (-500..500 ms, step 50, kept per device under `vidlock_party_delay`).
+- Only the host saves watch progress. Parties use direct play only in this version.
 
-```
-HOST clicks "Watch Party" on a poster
-   → create-room (Socket.IO)            → roomCode (e.g. "K7QP9R")
-HOST sees lobby with member list
-   → emitPartyStart                     → all clients navigate to /watch/<code>
-HOST plays / pauses / seeks
-   → playback-event (only host)         → playback-sync to everyone
-   → on seek, server enters "ready-check": pauses everyone, waits for each
-     guest to emit member-ready (video buffered), then re-emits all-ready
-SERVER heartbeat                         → sync-tick every 10s with projectedTime
-GUEST disconnects                        → member-left, host transfer if needed
-```
-
-### Key timing details
-- Each guest pings the server 5× on connect to compute an **NTP-style clock offset**; `playback-sync` then includes a `playAtServerTime` so all clients schedule the play with `setTimeout(..., playAt - now)`.
-- The host's own seek does **not** wait for itself (the server marks `host.ready = true`).
-- Server validates `currentTime`: must be a finite number, `0 ≤ t ≤ 86400` (24h sanity bound).
-- Ready check has a **15s timeout** (long enough for VAAPI encoder init) before forcing playback to resume.
-- Chat messages: max 200 chars, oldest pruned after 200 messages.
-- Empty rooms are deleted on the last disconnect.
+Constants are in `lib/party/protocol.ts`; the design is in `docs/superpowers/specs/2026-12-01-watch-party-sync-design.md`.
 
 ---
 
@@ -337,11 +325,12 @@ vidlock/
 │   ├── omdb.ts                OMDB fetch + poster download
 │   ├── fanart.ts              IMDb → TVDB → Fanart.tv backdrop fetch
 │   ├── gpu-detect.ts          FFmpeg encoder probe (NVENC/VAAPI/QSV/CPU)
-│   ├── socket.ts              Singleton socket.io-client (browser)
+│   ├── party/                 Watch party: protocol, timeline, clock, rooms, controller, server, session, LAN address
 │   └── utils.ts               cn() — clsx + tailwind-merge
 │
 ├── hooks/
-│   └── useWatchParty.ts       Big socket-state hook (~470 lines)
+│   ├── useWatchParty.ts       The party session's state, for pages
+│   └── usePartyPlayer.ts      Sync controller and play button of a party page
 │
 ├── db/
 │   ├── schema.ts              Drizzle schema (5 tables + config KV)
@@ -377,9 +366,9 @@ vidlock/
 │   └── otherwise    ──► next.handle(req, res)                             │
 │                                                                          │
 │   io = new SocketIOServer(httpServer)                                    │
-│        events: create-room / join-room / playback-event /                │
-│                member-ready / chat-message / party-started /             │
-│                rejoin-room / list-rooms / get-room-info                  │
+│        events: party:* (protocol 2, lib/party/server.ts) and voice-*     │
+│                                                                          │
+│                                                                          │
 │                                                                          │
 │   In-memory state: rooms: Map<code, Room>                                │
 │   Server-side heartbeat: 10s sync-tick per active room                   │
@@ -421,43 +410,26 @@ Everything — Next's App Router, the API routes, the WebSocket server, the FFmp
 5. Mount `SocketIOServer` on the same HTTP server with `cors: { origin: "*" }`.
 6. Listen on `process.env.PORT || 3000`.
 
-### Watch-party state (in-process)
-```ts
-type Member  = { id, name, isHost, joinedAt, ready }
-type Room    = {
-  mediaId, hostId, hostName, members[], messages[],
-  state: { isPlaying, currentTime, updatedAt },
-  syncInterval, waitingForReady, readyTimeout,
-}
-const rooms = new Map<roomCode, Room>()
-```
-`projectedTime(state)` returns `state.currentTime + (now - state.updatedAt)/1000` when playing, otherwise `state.currentTime` — this is what gets broadcast on each heartbeat tick and on guest join.
+### Watch party (`lib/party/server.ts`)
+Rooms live in memory (`lib/party/room.ts`, `seats.ts`, `gathering.ts`) and end when the server restarts. Every socket must say `auth: { protocol: 2 }` (`PROTOCOL` in `lib/party/protocol.ts`); any event from an older client is answered `{ ok: false, error: 'update' }`.
 
-### Socket event matrix
+| Client asks (with ack) | Effect |
+| --- | --- |
+| `party:create`, `party:join`, `party:resume`, `party:leave`, `party:cancelJoin` | A seat: created, joined (or a knock when the party has started), resumed by token, given back. |
+| `party:info`, `party:list` | A party's members; the list of parties. |
+| `party:start`, `party:command` | Host only: start; `play`/`pause`/`seek`/`continue`/`waitForAll`/`media`, each with a command id so a retry is not applied twice. |
+| `party:report` | How this client plays: rev, mediaId, position, buffered, stalled, loaded, hidden, blocked, ended, cannotPlay, rtt. |
+| `party:ping` | Clock sample. |
+| `party:chat`, `party:approve`, `party:decline`, `party:handOver` | Chat; the host answers knocks and hands over the role. |
 
-| Event | From | Effect |
-| --- | --- | --- |
-| `create-room` | host | Generates 6-char code (32-char alphabet, ambiguous chars removed), starts heartbeat. |
-| `get-room-info` | anyone | Pre-join metadata (host name, member count). |
-| `list-rooms` | anyone | Snapshot of all active rooms (used by WatchPartyModal). |
-| `join-room` | guest | Adds member, broadcasts `member-joined` + `new-message`, replies to joiner with projected state. |
-| `rejoin-room` | reconnecting client | Updates `socket.id` for an existing member; promotes to host if they were host. |
-| `member-ready` | guest | Marks ready; if all members ready, calls `completeReadyCheck`. |
-| `playback-event` | **host only** | Updates state, broadcasts `playback-sync`. Validates `currentTime ∈ [0, 86400]`. On `seek`, kicks off `startReadyCheck`. |
-| `chat-message` | anyone | ≤200 char message, appended to ring buffer of 200, broadcast `new-message`. |
-| `party-started` | **host only** | Broadcasts `party-started` so guests navigate from lobby to `/watch/<code>`. |
-| `disconnect` | system | Removes member; deletes room if empty; transfers host if the host disconnected (notify only the new host via `you-are-host`, everyone else via `host-changed`). |
+| Server pushes (each carries the room `code`) | Meaning |
+| --- | --- |
+| `party:timeline` | On every change and every 2 s, also while paused. |
+| `party:members` | Members with `status` and `waitingFor`. |
+| `party:message`, `party:joinRequested`, `party:joinCancelled`, `party:started` | Chat, knocks, the start. |
+| `party:approved`, `party:declined`, `party:ended`, `party:replaced` | A knock's answer; the party is over; the seat moved to another tab. |
 
-### Heartbeat (`startSyncHeartbeat`)
-Every 10 seconds: if at least one guest is in the room and `state.isPlaying`, emit a `sync-tick` with the projected time. Skipped while `waitingForReady` is true.
-
-### Ready check (`startReadyCheck`)
-Triggered when the host seeks:
-1. Set `waitingForReady = true`, pause everyone, set `ready = isHost` on each member.
-2. Emit `waiting-for-ready` with the current member list.
-3. Set 15s timeout that calls `completeReadyCheck` regardless.
-4. As each guest's video signals buffered, it emits `member-ready` → server marks them ready → broadcasts `member-ready-update`.
-5. When all are ready, server unpauses, emits `all-ready`.
+Voice signalling (`voice-*` events, `lib/party/voice.ts`) goes over the same socket.
 
 ---
 
@@ -554,13 +526,8 @@ Sorts results by `likes` and downloads the winner to `public/backdrops/<imdbID>.
 - `detectBestEncoder()` — sequential NVENC → VAAPI → QSV → CPU. First success wins. Caches on `globalThis.__gpuCapability`.
 - `getDetectedGPU()` — read from cache; falls back to CPU defaults if nothing has been detected yet (e.g., API route imported before `server.ts` finished booting).
 
-### `socket.ts`
-Browser-side singleton:
-```ts
-let socket: Socket | null = null
-getSocket()        // io({ transports: ["websocket","polling"], autoConnect: true })
-disconnectSocket() // socket.disconnect(); socket = null
-```
+### `party/session.ts`
+The browser's one party session (`getSession()`): the Socket.IO connection, the server clock, the seat token, reconnection and the queue of the host's commands. Pages read it through `useWatchParty()` and act through `getSession()` in handlers. (The old `lib/socket.ts` singleton is gone.)
 
 ### `utils.ts`
 `cn(...inputs) = twMerge(clsx(inputs))` — the standard shadcn pattern.
@@ -687,50 +654,22 @@ Notes:
 - **`VolumeControl.tsx`** / **`SubtitleMenu.tsx`** / **`AudioMenu.tsx`** / **`SkipOverlay.tsx`** — Self-contained UI bits.
 
 ### Watch Party UI
-- **`WatchPartyModal.tsx`** — Tabbed UI (create / join / current rooms). Calls `useWatchParty.listRooms()` etc.
-- **`CreateRoomModal.tsx`** — Host name → `createRoom(mediaId, hostName)` → navigates to `/watch/<code>`.
-- **`ChatPanel.tsx`** — Live message stream, 200-char input.
-- **`MembersList.tsx`** — Shows each member with their `ready` state.
-- **`SyncOverlay.tsx`** — "Waiting for everyone to be ready…" full-screen overlay used during `waitingForReady`.
+- **`WatchPartyModal.tsx`** / **`CreateRoomModal.tsx`** — Create (with "Resume from …" / "Start over" for a half-watched title) or join; the room code and the invite link.
+- **`InviteLink.tsx`** — The LAN invite link (`/api/local-ip` + `lib/party/lan.ts`) with Copy (`copyText.ts`, which works without `navigator.clipboard`).
+- **`ChatPanel.tsx`** — Chat, voice, member rows with state dots, **Make host** and **Wait for everyone** for the host.
+- **`MembersList.tsx`** — Avatars or rows with a state dot per member.
+- **`SyncOverlay.tsx`** — Shown while the room waits, with who is waited for and the host's **Continue now**.
 
 ### shadcn primitives (`components/ui/*`)
 Standard shadcn outputs (`badge`, `button`, `card`, `carousel`, `command`, `dialog`, `dropdown-menu`, `hover-card`, `input`, `input-group`, `scroll-area`, `separator`, `skeleton`, `slider`, `tabs`, `textarea`). Tailwind 4 with CSS variables in `app/(main)/globals.css`.
 
 ---
 
-## 23. The Watch Party Hook (`hooks/useWatchParty.ts`)
+## 23. The Watch Party Hooks
 
-`useWatchParty(autoConnect=false)` is a fat hook that owns the entire client side of the protocol. It returns a single object with state + actions + event subscribers.
-
-### State it tracks
-```ts
-isConnected, members, messages, isHost, roomCode, mediaId,
-playbackState, waitingForReady, ntpOffset,
-isProcessingServerEvent: MutableRefObject<boolean>
-```
-
-### Connection lifecycle
-1. `connect()` — lazily `getSocket()` and attach listeners.
-2. On `socket.on("connect")`:
-   - 5 round-trip `ping`/`pong` pairs.
-   - `offset = t2 - (t1 + t3) / 2`, averaged → `ntpOffset`.
-   - All future server timestamps are interpreted with this offset via `getServerTime() = Date.now() + ntpOffset`.
-
-### Important detail: echo suppression
-`isProcessingServerEvent` is a ref that flips to `true` when:
-- A `playback-sync` is received, or
-- An `all-ready` is received.
-
-`emitPlayback(type, currentTime)` checks the ref and bails if `true`. This prevents this client from echoing the same play/pause back to the server during the brief window after applying an incoming sync. It auto-resets after 1500ms.
-
-### Persisted across navigation
-`sessionStorage` keys: `wp_name`, `wp_isHost`, `wp_mediaId`, `wp_roomCode`. This is what enables the lobby (`/join/<code>`) → player (`/watch/<code>`) transition without re-joining.
-
-### Event registration pattern
-For sync-tick, playback-sync, waiting-for-ready, all-ready, and party-started, the hook exposes paired `onX` / `offX` so consumers can swap handlers without leaking listeners. Each `onX` first detaches any previously-registered handler.
-
-### Why a ref for `isProcessingServerEvent`
-A state setter would cause a re-render and a setTimeout cleanup race. A ref is the right tool: mutate it synchronously, read it inside callbacks, no rerender.
+- **`useWatchParty()`** (`hooks/useWatchParty.ts`): the session's state (`connection`, `room`, `members`, `messages`, `requests`, `timeline`, `ended`, `notice`) through `useSyncExternalStore`. Nothing is kept in the component.
+- **`usePartyController(adapter)`** (`hooks/usePartyPlayer.ts`): one sync controller per page, bound to the player's `VideoAdapter`; reports to the server; the device's delay setting.
+- **`usePartyCommands(timeline)`**: what the play button shows (the last press until the room answers it, by rev order) and how the host commands the room.
 
 ---
 
@@ -816,43 +755,18 @@ setConfig("last_scan", now)
 
 ### Watch party seek
 ```
-HOST: video.onseeked → emitPlayback("seek", t)
-     │
-     ▼
-SERVER: playback-event{type:"seek", currentTime:t}
-     │   validates (typeof number, finite, 0..86400)
-     │   state.currentTime = t
-     │   broadcast playback-sync to all
-     │   startReadyCheck:
-     │     waitingForReady = true
-     │     all members.ready = isHost (host auto-ready)
-     │     broadcast waiting-for-ready
-     │     setTimeout 15s → completeReadyCheck (force)
-     │
-     ▼
-GUESTS: receive playback-sync (seek)
-        seek their <video> to t, set isProcessingServerEvent = true
-        when video.onloadeddata: emit member-ready
-        SyncOverlay shows "Waiting..."
-     │
-     ▼
-SERVER: member-ready → mark member, broadcast member-ready-update
-        when all ready: completeReadyCheck
-          state.isPlaying = true, waitingForReady = false
-          broadcast all-ready { state, members }
-     │
-     ▼
-GUESTS: receive all-ready → setPlaybackState, play()
+HOST presses seek → party:command { commandId, command: { type: 'seek', to } }
+SERVER: new rev, timeline paused at `to`, gathering = true → party:timeline to all
+CLIENTS: controller seeks, reports buffered/position for that rev
+SERVER: when every active member is ready (or 5 s, or the host's Continue now):
+        new rev, playing from `to` at `at = now + lead` → party:timeline
+CLIENTS: a timer starts the video at `at` on the server's clock; drift is then corrected by speed or a jump
 ```
 
-### NTP offset
+### Server clock
 ```
-Client connect → 5x { emit("ping"); on "pong"(t2) }
-  t1 = before emit
-  t3 = after recv
-  offset_i = t2 - (t1 + t3) / 2
-  ntpOffset = mean(offset_i)
-getServerTime() = Date.now() + ntpOffset
+party:ping → server time; offset from the fastest round trip of the last 16 samples,
+measured on performance.now(), so a change of the device clock does not matter
 ```
 
 ---
