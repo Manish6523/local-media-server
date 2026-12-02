@@ -172,8 +172,8 @@ export function usePlayer(
   // can kill old FFmpeg processes when the same viewer seeks
   const clientIdRef = useRef(Math.random().toString(36).slice(2, 8));
 
-  // Build video source URL. The route takes a plain number with at most 6 decimals as the start: a seek can give a
-  // float with more, so it is rounded to the millisecond.
+  // Build video source URL. The route takes a plain number with at most 20 decimals as the start; a seek gives a
+  // full-precision float, which is rounded to the millisecond so the URL, and the stream it names, stay the same.
   const urlStart = Math.max(0, Math.round(transcodeStartTime * 1000) / 1000);
   const videoSrc = needsTranscode
     ? `/api/hls/${mediaId}/${state.activeAudioTrack}/${urlStart}/playlist.m3u8?clientId=${clientIdRef.current}`
