@@ -68,7 +68,7 @@ export default function StatsForNerdsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/35 backdrop-blur-sm animate-in fade-in duration-200"
       onClick={(e) => {
         e.stopPropagation();
         onClose();

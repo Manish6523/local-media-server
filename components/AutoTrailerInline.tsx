@@ -202,10 +202,11 @@ export default function AutoTrailerInline({
 
   return (
     <div className={isMini ? "relative w-full aspect-video rounded-xl overflow-hidden border border-white/10 shadow-xl shadow-black/50 bg-zinc-900 group" : "absolute inset-0 z-0 overflow-hidden"}>
-      {/* Video Element */}
+      {/* Video Element (subtle filter keeps video in Chromium's compositor so backdrop-filter blur stays active while playing) */}
       <video
         ref={videoRef}
         className={`w-full h-full object-cover transition-opacity duration-1000 ${isPlaying && !isVideoHidden ? 'opacity-100' : 'opacity-0'}`}
+        style={{ filter: "contrast(1.001)" }}
         playsInline
         autoPlay
         muted={true}

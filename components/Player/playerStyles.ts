@@ -7,11 +7,11 @@ import React from "react";
  * compositing falls back temporarily.
  */
 export const PLAYER_POPUP_GLASS_STYLE: React.CSSProperties = {
-  background: "linear-gradient(135deg, rgba(18, 18, 20, 0.88), rgba(10, 10, 12, 0.94))",
+  background: "linear-gradient(135deg, rgba(87, 83, 83, 0.37), rgba(20, 22, 28, 0.37))",
   backdropFilter: "saturate(180%) blur(36px)",
   WebkitBackdropFilter: "saturate(180%) blur(36px)",
-  border: "1px solid rgba(255, 255, 255, 0.12)",
-  boxShadow: "0 24px 70px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.12)",
+  border: "1px solid rgba(255, 255, 255, 0.18)",
+  boxShadow: "0 24px 60px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18)",
   willChange: "transform, opacity",
 };
 
@@ -54,10 +54,10 @@ export const GLASS_CARD_STYLE: React.CSSProperties = {
  * Production-safe glass style for side panels, sheets, and full modal drawers.
  */
 export const GLASS_PANEL_STYLE: React.CSSProperties = {
-  background: "linear-gradient(135deg, rgba(16, 16, 20, 0.90), rgba(10, 10, 14, 0.95))",
-  backdropFilter: "saturate(180%) blur(40px)",
-  WebkitBackdropFilter: "saturate(180%) blur(40px)",
-  border: "1px solid rgba(255, 255, 255, 0.10)",
-  boxShadow: "0 24px 70px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08)",
+  background: "linear-gradient(135deg, rgba(24, 26, 32, 0.48), rgba(12, 14, 20, 0.58))",
+  backdropFilter: "saturate(180%) blur(36px)",
+  WebkitBackdropFilter: "saturate(180%) blur(36px)",
+  border: "1px solid rgba(255, 255, 255, 0.16)",
+  boxShadow: "0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
   willChange: "transform, opacity",
 };
