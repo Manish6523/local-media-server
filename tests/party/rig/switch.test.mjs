@@ -68,14 +68,36 @@ const names = async (code) => (await ask('party:info', { code })).members.map((m
 
 let shared;
 afterEach(() => R.sweep(shared ? [...shared.all, shared.watch] : []));
-/** One party for the tests that leave it as they found it: a host and a guest, playing. */
+/**
+ * One party for the tests that leave it as they found it: a host and a guest, playing. A test that failed may have left it
+ * otherwise; then it is ended and made anew (paced as any other), so that one failure does not take the next tests with it.
+ */
 async function running() {
-  shared ??= await R.party(five);
-  const { host, guest } = shared;
-  if (await shows(host) === 'paused') await press(host, key(' '));
-  await host.waitFor(isPlaying, 10_000);
-  await guest.waitFor(isPlaying, 10_000);
-  return shared;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (shared && !(await isAsMade(shared))) throw new Error('not as it was made');
+      shared ??= await R.party(five);
+      const { host, guest } = shared;
+      if (await shows(host) === 'paused') await press(host, key(' '));
+      await host.waitFor(isPlaying, 10_000);
+      await guest.waitFor(isPlaying, 10_000);
+      return shared;
+    } catch (e) {
+      if (attempt || !shared) throw e;
+      say(`the shared party is made anew: ${e.message.split('\n')[0].slice(0, 160)}`);
+      await R.end(shared).catch(() => {});
+      shared = null;
+    }
+  }
+}
+/** Both pages in the party's player, neither replaced by another tab, and the same members. */
+async function isAsMade(p) {
+  for (const page of [p.host, p.guest]) {
+    if (!R.open.includes(page)) return false;
+    const ok = await page.eval(`${at(`/watch/${p.code}`)} && !!${video} && !${says('open in another tab')}`).catch(() => false);
+    if (!ok) return false;
+  }
+  return JSON.stringify(await names(p.code).catch(() => null)) === JSON.stringify(['Guest', 'Host*', 'Observer']);
 }
 
 test('create, lobby, start, play: together from the first frame, direct, no speed, stream or audio menu', T(900_000), async () => {
