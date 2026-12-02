@@ -85,6 +85,16 @@ const PLAY_START = 2000;
 /** The end is not undone by a clock stepping back, up to this many seconds. */
 const END_HELD = 1;
 const TIMER_MAX = 1000;
+/**
+ * Placing into a running timeline: paused this far ahead (ms), started when the timeline is there. 1.5 times what a seek
+ * costs, plus what starting costs and a margin, within these bounds. A seek not done in time is aimed once more, twice as far.
+ */
+const AHEAD_SEEKS = 1.5;
+const AHEAD_MARGIN = 200;
+const AHEAD_MIN = 600;
+const AHEAD_MAX = 3000;
+/** A newer rev that has the timeline there within this (s) at the same moment keeps the wait. */
+const AHEAD_SAME = 0.02;
 /** Adding up floats. */
 const EPSILON = 1e-9;
 
@@ -108,6 +118,10 @@ export class SyncController {
   private tries = 0;
   /** The step, not due yet, that the player was started early for, and by how much. */
   private early: { rev: number; cost: number } | null = null;
+  /** Paused at `to`, waiting for the timeline to get there at `due` (target ms); `again`: aimed a second time. */
+  private ahead: { to: number; due: number; lead: number; again: boolean } | null = null;
+  /** Within unblock(): the gesture plays at once. */
+  private inGesture = false;
 
   private media: number | null = null;
   private everLoaded = false;
@@ -178,7 +192,9 @@ export class SyncController {
     if (this.stopped || !this.isBlocked) return;
     this.isBlocked = false;
     this.placed = null;
+    this.inGesture = true;
     this.evaluate('wake');
+    this.inGesture = false;
     this.attempt(() => {
       const { adapter } = this.o;
       if (!this.playCall && adapter.paused() && !adapter.ended() && !adapter.cannotPlay() && !this.o.mustPause()) this.prime();
@@ -216,6 +232,7 @@ export class SyncController {
     const { adapter } = this.o;
     this.attempt(this.unsubscribe);
     for (const which of ['timer', 'hold', 'rateEnd'] as const) this.clear(which);
+    this.ahead = null;
     this.forgetPlay();
     this.listeners.clear();
     this.attempt(() => adapter.pause());
@@ -249,6 +266,7 @@ export class SyncController {
     if (queue.generation !== this.generation) this.forgetTimeline();
     if (this.o.mustPause()) {
       this.placed = null;
+      this.ahead = null;
       this.pausePlayer();
       this.setRate(1);
       return;
@@ -265,13 +283,15 @@ export class SyncController {
     this.acted = { t, phase: target.phase };
     if (adapter.mediaId() !== t.mediaId) {
       this.placed = null;
+      this.ahead = null;
       this.pausePlayer();
       return;
     }
     const fresh = key !== this.placed;
-    if (fresh) this.begin();
+    if (fresh) this.begin(target);
     if (adapter.ended() && target.position >= this.ownEnd()) {
       this.placed = key;
+      this.ahead = null;
       this.setRate(1);
       return;
     }
@@ -283,12 +303,15 @@ export class SyncController {
     this.generation = this.o.queue.generation;
     this.acted = null;
     this.placed = null;
+    this.ahead = null;
     this.rev = 0;
     this.drifting.newRev();
   }
 
-  /** A new rev or state: nothing of the last one lingers. */
-  private begin(): void {
+  /** A new rev or state: nothing of the last one lingers, but a wait ahead that it leaves as it was. */
+  private begin(target: Target): void {
+    const { ahead } = this;
+    if (ahead && !(target.play && Math.abs(this.within(positionAt(target.t, ahead.due)) - ahead.to) <= AHEAD_SAME)) this.ahead = null;
     this.clear('hold');
     this.clear('retry');
     this.refusals = 0;
@@ -327,19 +350,77 @@ export class SyncController {
 
   private followPlaying(target: Target, fresh: boolean, trigger: Trigger): boolean {
     const { adapter } = this.o;
+    if (!this.canPlace()) this.ahead = null;
     if (!this.canPlace() || this.hold !== null) return true;
     let done = true;
-    if (fresh) {
-      if (Math.abs(this.offBy(target)) > PLACE_PLAYING) done = this.seekTo(target);
+    if (this.ahead) {
+      const placed = this.waitAhead(target);
+      if (placed === null) return true;
+      if (placed && adapter.paused() && !adapter.ended()) {
+        this.setRate(1);
+        this.startPlayer(true);
+      }
+      return placed;
+    } else if (fresh) {
+      if (Math.abs(this.offBy(target)) > PLACE_PLAYING) done = this.inGesture ? this.seekTo(target) : this.placeAhead(target);
+      if (this.ahead) return done;
     } else if (trigger === 'check') {
       this.correct(target);
-      if (this.hold !== null) return true;
+      if (this.hold !== null || this.ahead) return true;
     }
     if (done && adapter.paused() && !adapter.ended()) {
       this.setRate(1);
       if (fresh || trigger !== 'event') this.startPlayer(fresh || trigger === 'check');
     }
     return done;
+  }
+
+  /**
+   * Paused where the timeline will be once a seek is surely done, to start it exactly when the timeline is there.
+   * Near the end, or where seeking costs more than the longest wait, as before: seek to where it will be, and play.
+   * False if it could not seek.
+   */
+  private placeAhead(target: Target, again = false): boolean {
+    const lead = again ? Math.min(AHEAD_MAX, 2 * (this.ahead?.lead ?? AHEAD_MIN)) : this.lead();
+    const to = this.positionIn(target, lead);
+    this.ahead = null;
+    if (lead > AHEAD_MAX || to >= this.ownEnd() || (target.t.duration > 0 && to >= target.t.duration)) return this.seekTo(target);
+    this.pausePlayer();
+    this.setRate(1);
+    if (!this.seekTo(target, to, 0)) return false;
+    this.ahead = { to, due: target.now + lead, lead, again };
+    return true;
+  }
+
+  /** ms; over AHEAD_MAX it is not worth waiting for. */
+  private lead(): number {
+    const seek = this.coldAt !== null ? this.coldSeekCost.value(this.seekCost) : this.seekCost.value();
+    return Math.max(AHEAD_MIN, seek * AHEAD_SEEKS + this.freshCost.value() + AHEAD_MARGIN);
+  }
+
+  /**
+   * Started when the timeline is at its place, less what starting costs. A seek not done by then is aimed once more;
+   * the second is played on as it is, which then plays when it is done. A stall: as before. Null while it waits, else
+   * whether it was placed.
+   */
+  private waitAhead(target: Target): boolean | null {
+    const { adapter } = this.o;
+    const ahead = this.ahead!;
+    if (adapter.stalled()) {
+      this.ahead = null;
+      return this.seekTo(target);
+    }
+    if (target.now < ahead.due - this.startCost() - EPSILON) {
+      if (!adapter.paused() && !adapter.ended()) this.pausePlayer(); // started by someone else
+      return null;
+    }
+    const isThere = this.isLoaded() && !this.seek && !adapter.seeking();
+    if (!isThere && !ahead.again) {
+      this.placeAhead(target, true);
+      return null;
+    }
+    this.ahead = null;
+    return true;
   }
 
   /** The play this paused player is waiting for, if it is the next thing to happen. */
@@ -425,7 +506,7 @@ export class SyncController {
       if (!this.seek && Math.abs(this.offBy(target)) <= PLACE_PLAYING) return false;
     } else if (adapter.stalled() && !adapter.isBuffered(this.aim(target))) return false;
     this.setRate(1);
-    if (!this.seekTo(target)) return false;
+    if (!(isStuck ? this.seekTo(target) : this.placeAhead(target))) return false;
     if (isStuck) this.drifting.escaped(now);
     else this.drifting.jumped(now);
     return true;
@@ -525,10 +606,10 @@ export class SyncController {
     this.running = false;
   }
 
-  private seekTo(target: Target): boolean {
+  /** By default to where it will be once the seek and what follows are done. */
+  private seekTo(target: Target, to = this.aim(target), cost = this.cost(target)): boolean {
     const { adapter, mono } = this.o;
-    const to = this.aim(target);
-    const seek = { to, at: mono(), cost: this.cost(target), clean: !adapter.stalled(), cold: this.coldAt !== null };
+    const seek = { to, at: mono(), cost, clean: !adapter.stalled(), cold: this.coldAt !== null };
     this.starting = this.settling = null;
     this.fresh = true;
     this.drifting.restart();
@@ -590,9 +671,13 @@ export class SyncController {
       this.seek = this.starting = this.settling = null;
       this.fresh = true;
       this.placed = null;
+      this.ahead = null;
       this.clear('rateEnd');
     }
-    if (this.o.adapter.failed?.()) this.wasLost = true;
+    if (this.o.adapter.failed?.()) {
+      this.wasLost = true;
+      this.ahead = null;
+    }
     const loaded = this.isLoaded();
     if (loaded && this.wasLost) this.foundAgain();
     if (loaded && !this.wasLoaded) this.fresh = true;
@@ -732,12 +817,13 @@ export class SyncController {
     const server = this.o.serverNow();
     if (this.stopped || server === null) return;
     const now = server + this.o.delayMs();
-    let next = this.o.queue.nextChangeAfter(now);
-    if (next === null) return;
+    const cost = this.startCost();
+    let next = this.o.queue.nextChangeAfter(now) ?? Infinity;
+    if (this.ahead) next = Math.min(next, Math.max(now, this.ahead.due - cost));
     const target = this.target();
     const play = target && this.nextPlay(target);
-    const cost = this.startCost();
     if (play && play.at - cost > now) next = Math.min(next, play.at - cost);
+    if (next === Infinity) return;
     this.timer = this.o.timers.set(() => {
       this.timer = null;
       this.evaluate('wake');
