@@ -35,3 +35,14 @@ test("origins: this server's pages, the TV app from disk, or another website", (
   assert.equal(originAccess("http://192.168.1.5:2886", null), "foreign");
   assert.equal(originAccess("not a url", "x"), "foreign");
 });
+
+test("HLS route parameters: numbers and the segmenter's own files only", async () => {
+  const { isStreamRequest } = await import("../../app/(main)/api/hls/[mediaId]/[audioTrack]/[start]/[file]/params");
+  assert.equal(isStreamRequest("12", "0", "0", "playlist.m3u8"), true);
+  assert.equal(isStreamRequest("12", "1", "1520.5", "seg_007.ts"), true);
+  for (const [m, a, s, f] of [
+    ["1", "0", "0", "../../../../etc/passwd"], ["1", "0", "0", "..\\\\..\\\\win.ini"], ["1", "0", "0", "/etc/passwd"],
+    ["1/../../victim", "0", "0", "playlist.m3u8"], ["1", "0x1", "0", "playlist.m3u8"], ["1", "0", "-5", "playlist.m3u8"],
+    ["1", "0", "0", "seg_007.ts/../../x"], ["1", "0", "0", ""], ["1", "0", "1e9", "playlist.m3u8"], ["", "0", "0", "seg_000.ts"],
+  ]) assert.equal(isStreamRequest(m, a, s, f), false, `${m} ${a} ${s} ${f}`);
+});

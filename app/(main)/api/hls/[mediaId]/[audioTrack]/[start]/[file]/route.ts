@@ -7,6 +7,7 @@ import { getMediaById } from "@/lib/db";
 import { getDetectedGPU, type GPUCapability } from "@/lib/gpu-detect";
 import { FFMPEG, FFPROBE } from "@/lib/ffmpeg";
 import { PATHS } from "@/lib/paths";
+import { isStreamRequest } from "./params";
 
 export const dynamic = "force-dynamic";
 const CACHE_BASE = PATHS.hlsCache;
@@ -228,7 +229,8 @@ export async function GET(
     const trackNum = parseInt(audioTrack, 10);
     const startSec = parseFloat(start);
 
-    if (isNaN(mediaIdNum) || isNaN(trackNum) || isNaN(startSec) || !file) {
+    // Only plain numbers and the stream's own file names: nothing here may name a path outside the stream's folder.
+    if (!isStreamRequest(mediaId, audioTrack, start, file)) {
       return new NextResponse("Invalid parameters", { status: 400 });
     }
 
@@ -241,9 +243,12 @@ export async function GET(
       return new NextResponse("File not available", { status: 404 });
     }
 
-    const streamKey = `${mediaId}_${audioTrack}_${startSec}`;
+    const streamKey = `${mediaIdNum}_${trackNum}_${startSec}`;
     const outDir = path.join(CACHE_BASE, streamKey);
     const requestedFilePath = path.join(outDir, file);
+    if (!path.resolve(requestedFilePath).startsWith(path.resolve(CACHE_BASE) + path.sep)) {
+      return new NextResponse("Invalid parameters", { status: 400 });
+    }
 
     // Update last accessed time if process is active
     const active = activeTranscodes.get(streamKey);
