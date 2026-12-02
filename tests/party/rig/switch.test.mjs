@@ -751,6 +751,7 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   await R.close(solo);
 
   const p = await running();
+  await p.host.waitFor(`${video}.currentTime > 6`, 10_000); // nothing under 5 s is saved: a party just made starts at 0
   await check(p.host, (await saves(p.host)).length);
   await press(p.host, key(' '));
   await p.host.waitFor(`${video}.paused`, 3000);
