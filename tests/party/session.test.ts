@@ -417,11 +417,17 @@ describe('party session', { concurrency: 8 }, () => {
 
   on('20 seeks in 500 ms are at most 3, and the last is one of them', async (t) => {
     const p = await hosting(t);
+    const began = performance.now();
     for (let i = 1; i <= 20; i++) { p.session.command({ type: 'seek', to: i }); await sleep(24); }
+    // 20 sleeps of 24 ms take 500 ms or a little more: one seek per 250 ms from the first, then the last one, makes 3 then,
+    // and one more for each further 250 ms they really took.
+    const span = performance.now() - began - 24;
     await p.until(() => p.state.timeline!.position === 20);
     await sleep(400);
     const all = types(t);
-    assert.ok(all.length <= 3 && all.length >= 2, all.join());
+    const sent = t.w.of('party:command').map((x) => x.at);
+    assert.ok(all.length >= 2 && all.length <= 2 + Math.floor(span / 250), `${all.join()} in ${Math.round(span)} ms`);
+    for (const [i, at] of sent.slice(1).entries()) assert.ok(at - sent[i] >= 245, `${at - sent[i]} ms apart`); // a few ms of the socket
     assert.equal(all[0], 'seek 1', 'the first at once');
     assert.equal(all.at(-1), 'seek 20');
     p.session.command({ type: 'seek', to: 100 });
