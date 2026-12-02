@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ffmpegShim, forGood, gate, measure, nap, trials } from './gate.mjs';
+import { ffmpegShim, forGood, frameReading, gate, measure, nap, redactor, trials, until } from './gate.mjs';
 
 /** A timeline at 10 s playing since `t0`, on a server clock equal to ours. */
 const watchAt = (t0, o = {}) => ({
@@ -23,7 +23,8 @@ const reader = (t0, fn = () => ({})) => async () => {
 test('forGood: on the timeline all along is 0; off until a moment is that moment', async () => {
   const t0 = Date.now();
   assert.equal((await forGood({}, watchAt(t0), t0, 600, { read: reader(t0) })).lastBad, 0);
-  const off = await forGood({}, watchAt(t0), Date.now(), 800, { read: reader(t0, (now) => (now - t0 < 300 ? { position: 0 } : {})) });
+  const t1 = Date.now();
+  const off = await forGood({}, watchAt(t1), t1, 800, { read: reader(t1, (now) => (now - t1 < 300 ? { position: 0 } : {})) });
   assert.ok(off.lastBad >= 200 && off.lastBad < 500, `${off.lastBad}`);
 });
 
@@ -82,6 +83,11 @@ test('trials: a trial with any load reading outside the band is discarded, print
   assert.equal(kept.length, 3);
   assert.ok(kept.discarded >= 1, `${kept.discarded}`);
   await assert.rejects(trials(2, async () => nap(20), { low: 9, high: 15, every: 5, cap: 2, loadNow: () => 20 }), /trials: 3 discarded/);
+  let n = 0;
+  const loads = [16, 16, 10, 10, 10, 10, 10, 10];
+  const after = await trials(1, async () => { n++; await nap(5); if (n === 1) throw new Error('under too much load'); return 'ok'; }, { every: 1000, loadNow: () => loads.shift() ?? 10 });
+  assert.deepEqual([...after], ['ok'], 'a failure outside the band is discarded, not a failure');
+  await assert.rejects(trials(1, async () => { throw new Error('in the band'); }, { every: 1000, loadNow: () => 10 }), /in the band/);
 });
 
 test('ffmpegShim: every ffmpeg and ffprobe started through PATH is logged with its arguments, and still runs', () => {
@@ -94,4 +100,26 @@ test('ffmpegShim: every ffmpeg and ffprobe started through PATH is logged with i
     const lines = shim.read();
     assert.deepEqual(lines.map((l) => [l.tool, l.args]), [['ffmpeg', '-version'], ['ffprobe', '-version']]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('until: inside a run over its limit it stops with the run', async () => {
+  let asked = 0;
+  await assert.rejects(gate('waits', async () => { await until(() => { asked++; return false; }, 60_000); }, { runs: 1, perRun: 120, cpuLag: () => 0 }), /over its limit of 120 ms/);
+  const at = asked;
+  await nap(100);
+  assert.equal(asked, at, 'until goes on asking after its run was stopped');
+});
+
+test('frameReading: the last presented frame is the reading; none lately, or a paused one, is not playing', () => {
+  const r = (o) => ({ now: 10_000, paused: false, rate: 1, frame: { at: 9_900, position: 61.25, paused: false }, ...o });
+  assert.deepEqual(frameReading(r()), { at: 9_900, position: 61.25, playing: true, fresh: true, rate: 1 });
+  assert.equal(frameReading(r({ frame: { at: 9_700, position: 61, paused: false } })).playing, false, 'no frame for 300 ms');
+  assert.equal(frameReading(r({ paused: true })).playing, false, 'paused');
+  assert.throws(() => frameReading(r({ frame: null })), /no frame presented/);
+});
+
+test('redactor: every secret (path, name, name without extension, embedded titles) is replaced, and nothing else', () => {
+  const redact = redactor(['/media/Show/Some Ep.mkv', 'Some Ep.mkv', 'Some Ep', '', null, 'A Title: Part (1)']);
+  assert.equal(redact('at /media/Show/Some Ep.mkv: Some Ep and A Title: Part (1), 3 s'), 'at [real episode]: [real episode] and [real episode], 3 s');
+  assert.equal(redact('nothing secret 0.1 s'), 'nothing secret 0.1 s');
 });

@@ -4,14 +4,23 @@
 //   node tests/party/rig/soak.mjs --minutes 30 [--clip-seconds 1200] [--seed N]
 //
 // Pass: 95% of settled samples within 0.1 s of the timeline; no page over 1 s off for longer than 5 s; no page error;
-// server memory growth under 50 MB after the first 5 min; no ffmpeg process of the server at all. Prints every number and
-// exits 0 on a pass, 1 on a failure, 2 on its own time limit. Nothing it starts outlives it (reap.mjs).
+// server memory growth under 50 MB after the first 5 min; no ffmpeg at all; at least one film stall really happened.
+// ffmpeg is watched by a logging shim first on the server's PATH (the rig sets FFMPEG_PATH/FFPROBE_PATH to the bare names,
+// so they resolve through PATH too): every start is recorded with its arguments. ffprobe is allowed (the server measures
+// durations) and listed. Films reach each page at about 1.15x the clip's bit rate, so that little is read ahead and holding
+// the film stalls it. Prints every number and exits 0 on a pass, 1 on a failure, 2 on its own time limit. Nothing it starts
+// outlives it (reap.mjs).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { makeClip } from './clip.mjs';
+import { trackDir } from './reap.mjs';
 import { sleep } from './browser.mjs';
 import { startProxy } from './proxy.mjs';
 import { isPlaying, rigUnder } from './ui.mjs';
 import {
-  MEMBERS, aheadOf, errorOf, follow, key, kbpsOf, load, onTimeline, press, say, scrub, serverProcesses, startFront, stats,
+  MEMBERS, aheadOf, errorOf, ffmpegShim, follow, key, kbpsOf, load, onTimeline, press, say, scrub, serverProcesses, startFront, stats,
+  waitingSince,
 } from './gate.mjs';
 
 const args = process.argv.slice(2);
@@ -39,14 +48,19 @@ const result = {};
 try {
   say(`soak: ${MINUTES} min, ${CLIP_SECONDS} s clip, seed ${seed}`);
   const clip = await makeClip({ seconds: CLIP_SECONDS }); // made, or taken from the cache, before the server starts
+  const kbps = kbpsOf(clip); // before the shim: the rig's own ffprobe is not the server's
+  // Every ffmpeg or ffprobe the server (or its build) starts from here on goes through the shim and is logged.
+  const shim = ffmpegShim(trackDir(fs.mkdtempSync(path.join(os.tmpdir(), 'vidlock-rig-ffmpeg-'))));
+  Object.assign(process.env, { PATH: `${shim.dir}:${process.env.PATH}`, FFMPEG_PATH: shim.ffmpeg, FFPROBE_PATH: shim.ffprobe });
   const R = rigUnder((fn) => cleanups.push(fn), [clip]);
   const rig = await R.rig();
-  const kbps = kbpsOf(clip);
+  const FRONT_KBPS = Math.round(kbps * 1.15);
 
   // Each member: page -> TCP proxy (drops) -> film front (stalls) -> server.
   const members = [];
   for (const name of ['host', 'guest', 'guest1']) {
     const front = await startFront(rig.port);
+    front.set({ kbps: FRONT_KBPS }); // little read ahead, so that a hold stalls the film soon
     const proxy = await startProxy(front.port);
     R.open.push(proxy, front);
     members.push({ name, front, proxy, page: await R.page({ origin: proxy.origin, init: MEMBERS }) });
@@ -69,6 +83,7 @@ try {
   const memory = [];
   const ffmpeg = [];
   const actions = [];
+  const stalls = []; // film holds, and whether the page's video then waited
 
   /** One disturbance; resolves when it is over. */
   async function disturb() {
@@ -84,10 +99,13 @@ try {
       const ahead = await aheadOf(m.page).catch(() => 0);
       if (ahead > 25) { m.proxy.dropAll(); actions.push(`${when}s drop ${m.name} (${ahead.toFixed(0)} s read ahead: no stall)`); await sleep(3000); return; }
       const hold = ahead + between(1.5, 4);
+      const since = await m.page.eval('performance.timeOrigin + performance.now()').catch(() => Date.now());
       m.front.set({ hold: true });
-      actions.push(`${when}s stall ${m.name} for ${hold.toFixed(1)} s`);
       await sleep(hold * 1000);
       m.front.set({ hold: false });
+      const waited = await waitingSince(m.page, since).catch(() => 0);
+      stalls.push({ at: when, member: m.name, hold: +hold.toFixed(1), waited });
+      actions.push(`${when}s stall ${m.name} for ${hold.toFixed(1)} s (${ahead.toFixed(1)} s read ahead): ${waited ? 'it stalled' : 'NO stall'}`);
       await sleep(1000);
     } else if (!t.intent) {
       await press(p.host, key(' '));
@@ -150,10 +168,17 @@ try {
   const base = memory.find((m) => m.at - began >= MEMORY_FROM_MS);
   const growth = base ? Math.max(...memory.filter((m) => m.at >= base.at).map((m) => m.mb)) - base.mb : null;
   const pageErrors = p.all.flatMap((x, i) => x.errors.map((e) => `${members[i].name}: ${e}`));
+  const started = shim.read();
+  const ffmpegStarts = started.filter((x) => x.tool === 'ffmpeg');
+  const ffprobeStarts = started.filter((x) => x.tool === 'ffprobe');
+  const stalled = stalls.filter((x) => x.waited > 0).length;
+  say(`soak ffprobe starts (allowed): ${ffprobeStarts.length}${ffprobeStarts.map((x) => `\n  ${x.args}`).join('')}`);
+  say(`soak ffmpeg starts: ${ffmpegStarts.length}${ffmpegStarts.map((x) => `\n  ${x.args}`).join('')}`);
   Object.assign(result, {
     minutes: MINUTES, seed, load: load(), samples: all.length, settled: sSettled, withinShare: +within.toFixed(4),
     longOff, pageErrors, memoryBaseMb: base && +base.mb.toFixed(1), memoryGrowthMb: growth && +growth.toFixed(1), ffmpeg,
-    stallWaitWorst60s: f.worstWindow(60_000), actions: actions.length, kbps: Math.round(kbps),
+    stallWaitWorst60s: f.worstWindow(60_000), actions: actions.length, kbps: Math.round(kbps), frontKbps: FRONT_KBPS,
+    stalls: { held: stalls.length, stalled }, ffmpegStarts: ffmpegStarts.length, ffprobeStarts: ffprobeStarts.length,
   });
   say(`soak actions:\n${actions.join('\n')}`);
   if (within < 0.95) failures.push(`${(within * 100).toFixed(1)}% of settled samples within 0.1 s`);
@@ -161,7 +186,9 @@ try {
   if (pageErrors.length) failures.push(`page errors: ${pageErrors.join(' | ')}`);
   if (growth === null) failures.push('not run long enough to judge memory (5 min)');
   else if (growth >= 50) failures.push(`server memory grew ${growth.toFixed(1)} MB after 5 min`);
-  if (ffmpeg.length) failures.push(`ffmpeg ran: ${ffmpeg.join(' ')}`);
+  if (ffmpeg.length) failures.push(`ffmpeg ran in the server's process group: ${ffmpeg.join(' ')}`);
+  if (ffmpegStarts.length) failures.push(`ffmpeg was started ${ffmpegStarts.length} times: ${ffmpegStarts.map((x) => x.args).join(' | ')}`);
+  if (!stalled) failures.push(`no film stall happened in the soak (${stalls.length} holds): it proved nothing about stalls`);
 } catch (e) {
   failures.push(`soak broke: ${e.stack || e.message}`);
 } finally {

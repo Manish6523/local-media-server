@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
+import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn } from 'node:child_process';
 import { sleep } from './browser.mjs';
 import { READ, errorAgainst, screenPosition } from './measure.mjs';
@@ -16,15 +18,51 @@ export const load = () => +os.loadavg()[0].toFixed(1);
 /** A run whose worst event-loop delay of this process exceeds this is discarded and repeated (plan, Task 12). */
 export const LAG_LIMIT = 100;
 export const RUNS = Number(process.env.GATE_RUNS || 5);
+/** A run that has gone over its limit gets this long to give up its work before it is cleaned up regardless. */
+const GIVE_UP_MS = 30_000;
+
+/** The run under way, if any: its AbortSignal, which nap() and until() check. */
+const current = new AsyncLocalStorage();
+
+/** The signal of the run under way (undefined outside a run). */
+export const runSignal = () => current.getStore()?.signal;
 
 /**
- * Runs `once(run)` until `runs` valid runs. A run is discarded, counted and repeated when `cpuLag()` (worst lag since the
- * last call) exceeded 100 ms, whatever its outcome: a picture that stood still (playing:false) while the rig itself was
- * stalled says nothing. A valid run that fails fails the scenario: no retries, no widened limits. More than half of all
- * runs discarded fails it as well. `after(run)` cleans up after every run, valid or not. `lagLimit: Infinity` discards none
- * (the proofs under load, whose lag is printed instead).
+ * A wait that ends early, with the run's own error, once the run it belongs to has been stopped (over its limit), so that
+ * a run that went over its limit stops doing things before it is cleaned up. Outside a run it is a plain wait.
  */
-export async function gate(name, once, { runs = RUNS, lagLimit = LAG_LIMIT, cpuLag, after = async () => {} }) {
+export function nap(ms) {
+  const signal = runSignal();
+  if (!signal) return sleep(ms);
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const stopped = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', stopped); resolve(); }, ms);
+    signal.addEventListener('abort', stopped, { once: true });
+  });
+}
+
+/** As ui.mjs until(), but it stops with its run (nap). */
+export async function until(what, ms = 5000) {
+  const end = Date.now() + ms;
+  let error;
+  do {
+    try { const v = await what(); if (v) return v; error = null; } catch (e) { error = e; }
+    await nap(25);
+  } while (Date.now() < end);
+  throw new Error(`not within ${ms} ms: ${what}${error ? `\n${error.message}` : ''}`);
+}
+
+/**
+ * Runs `once(run, signal)` until `runs` valid runs. A run is discarded, counted and repeated when `cpuLag()` (worst lag
+ * since the last call; it is called before and after every run) exceeded `lagLimit`, whatever its outcome: a picture that
+ * stood still (playing:false) while the rig itself was stalled says nothing. A valid run that fails fails the scenario: no
+ * retries, no widened limits. More than half of all runs discarded fails it as well; it stops as soon as that is certain
+ * (more discarded than `runs`). `perRun` (ms) is each run's limit: over it the run's signal is aborted, so its nap() and
+ * until() throw, and its work is waited for (up to 30 s) before `after(run)` cleans up, valid or not. `lagLimit: Infinity`
+ * discards none (the proofs under load, which judge their load per trial instead: trials()).
+ */
+export async function gate(name, once, { runs = RUNS, lagLimit = LAG_LIMIT, perRun = Infinity, cpuLag, after = async () => {} }) {
   const lags = [];
   let valid = 0;
   let discarded = 0;
@@ -32,16 +70,28 @@ export async function gate(name, once, { runs = RUNS, lagLimit = LAG_LIMIT, cpuL
     cpuLag(); // from here
     const began = Date.now();
     const loadBefore = load();
+    const control = new AbortController();
+    const timer = Number.isFinite(perRun) ? setTimeout(() => control.abort(new Error(`run over its limit of ${perRun} ms`)), perRun) : null;
+    const work = current.run({ signal: control.signal }, async () => once(run, control.signal));
+    const stopped = new Promise((resolve) => { control.signal.addEventListener('abort', resolve, { once: true }); });
     let error = null;
-    try { await once(run); } catch (e) { error = e; }
+    await Promise.race([work.catch((e) => { error = e; }), stopped]);
+    clearTimeout(timer);
+    if (control.signal.aborted) {
+      error = control.signal.reason;
+      const gaveUp = await Promise.race([work.then(() => true, () => true), sleep(GIVE_UP_MS).then(() => false)]);
+      if (!gaveUp) say(`${name}: run ${run} still busy ${GIVE_UP_MS} ms after its limit; cleaning up under it`);
+    }
     const lag = cpuLag();
     lags.push(lag);
     await after(run).catch((e) => say(`${name}: cleaning up after run ${run}: ${e.message}`));
     const line = `${name}: run ${run}, ${Math.round((Date.now() - began) / 1000)} s, load ${loadBefore}-${load()}, cpuLag ${lag} ms`;
     if (lag > lagLimit) {
       discarded++;
-      say(`${line}: DISCARDED (${error ? `failed: ${error.message.split('\n')[0]}` : 'passed'})`);
-      if (discarded > runs) throw new Error(`${name}: ${discarded} runs discarded for cpuLag over ${lagLimit} ms, ${valid} valid (lags ${lags.join(' ')})`);
+      say(`${line}: DISCARDED (${error ? `failed: ${String(error.message).split('\n')[0]}` : 'passed'})`);
+      if (discarded > runs) {
+        throw new Error(`${name}: more than half of the runs discarded (${discarded} of ${valid + discarded}) for cpuLag over ${lagLimit} ms (lags ${lags.join(' ')})`);
+      }
       continue;
     }
     if (error) {
@@ -54,6 +104,38 @@ export async function gate(name, once, { runs = RUNS, lagLimit = LAG_LIMIT, cpuL
   }
   say(`${name}: ${valid} valid runs, ${discarded} discarded (cpuLag ${lags.join(' ')} ms)`);
   if (discarded * 2 > valid + discarded) throw new Error(`${name}: more than half of the runs discarded (${discarded} of ${valid + discarded})`);
+}
+
+/**
+ * Trials under a load band (the proofs): `fn(slot, attempt)` is one trial for result `slot` (0-based). The 1-minute load is
+ * read before, every `every` ms during, and after each trial; a trial with any reading outside [low, high] is discarded,
+ * counted and printed, whether it passed or failed, and its slot tried again; a trial within the band that fails fails.
+ * More than `cap` discarded fails. Gives the kept results in slot order,
+ * with `.loads` ([lowest, highest] per kept trial) and `.discarded`.
+ */
+export async function trials(n, fn, { low = 9, high = 15, every = 1000, cap = n, loadNow = () => os.loadavg()[0], name = 'trials' } = {}) {
+  const kept = [];
+  kept.loads = [];
+  kept.discarded = 0;
+  for (let attempt = 1; kept.length < n; attempt++) {
+    const readings = [loadNow()];
+    const timer = setInterval(() => readings.push(loadNow()), every);
+    let value;
+    let error = null;
+    try { value = await fn(kept.length, attempt); } catch (e) { error = e; } finally { clearInterval(timer); }
+    readings.push(loadNow());
+    const range = [Math.min(...readings), Math.max(...readings)].map((x) => +x.toFixed(1));
+    if (range[0] < low || range[1] > high) {
+      kept.discarded++;
+      say(`${name}: trial ${attempt} (for #${kept.length + 1}) DISCARDED (${error ? `failed: ${String(error.message).split('\n')[0]}` : 'passed'}): load ${range[0]}-${range[1]}, outside ${low}-${high}`);
+      if (kept.discarded > cap) throw new Error(`trials: ${kept.discarded} discarded for a load outside ${low}-${high} (cap ${cap}), ${kept.length} of ${n} kept`);
+      continue;
+    }
+    if (error) throw error;
+    kept.push(value);
+    kept.loads.push(range);
+  }
+  return kept;
 }
 
 // ---- what the host does (as in switch.test.mjs, which exports nothing)
@@ -118,6 +200,34 @@ export async function screenAt(page) {
   return { at: sent + legs / 2 + (r.frameTime - r.t0), position: r.n / 50, frame: r.n, playing: r.playing && r.fresh, fresh: r.fresh, rate: r.rate };
 }
 
+/** A page whose last presented frame is older than this is not playing (stalled, frozen, paused). */
+const FRAME_FRESH_MS = 250;
+
+/**
+ * A reading from the frames WATCH notes with requestVideoFrameCallback (window.rig.frames: the frame's mediaTime, and its
+ * expectedDisplayTime as ms of this machine's clock): where the picture on screen is, for a film that shows no frame
+ * number (the real episode). `r` is { now, paused, rate, frame } as screenFrames() reads it.
+ */
+export function frameReading(r) {
+  if (!r.frame) throw new Error('no frame presented');
+  const playing = !r.paused && !r.frame.paused && r.now - r.frame.at < FRAME_FRESH_MS;
+  return { at: r.frame.at, position: r.frame.position, playing, fresh: playing, rate: r.rate };
+}
+/** frameReading() of a page: a reader for errorOf/measure/forGood. Page ms are this machine's (performance.timeOrigin). */
+export const screenFrames = async (page) => frameReading(await page.eval(`(() => {
+  const v = document.querySelector('video');
+  return { now: performance.timeOrigin + performance.now(), paused: !v || v.paused || v.ended, rate: v ? v.playbackRate : 1, frame: window.rig.frames.at(-1) || null };
+})()`));
+
+/**
+ * A function that replaces every one of `secrets` (non-empty strings: a path, a file name, embedded titles) in a text with
+ * "[real episode]", longest first, so that the real episode's name can reach no output or assertion text.
+ */
+export function redactor(secrets) {
+  const all = [...new Set(secrets.filter((x) => typeof x === 'string' && x.trim().length > 0))].sort((a, b) => b.length - a.length);
+  return (text) => all.reduce((t, x) => t.split(x).join('[real episode]'), String(text));
+}
+
 /** { error, playing, position, at } of a page against the observer's timeline; null when it cannot be read. */
 export async function errorOf(page, watch, read = screenPosition) {
   try {
@@ -142,16 +252,27 @@ export async function onTimeline(pages, watch, ms, { playing = true, within = 0.
     const ok = last.every((s) => s && s.playing === playing && Math.abs(s.error) <= within);
     good = ok ? good + 1 : 0;
     if (good >= 3) return Date.now() - began;
-    await sleep(100);
+    await nap(100);
   }
   throw new Error(`not on the timeline within ${ms} ms: ${JSON.stringify(last.map((s) => s && { e: +s.error.toFixed(3), p: s.playing, pos: s.position }))}`);
 }
 
+/** forGood() reads a page at least this often over the part of its window it watches (else it fails: too few readings). */
+export const FOR_GOOD_EVERY = 250;
+/** forGood()'s moment may be at most this old when it starts watching (else part of the window was never watched). */
+const FOR_GOOD_LATE = 5000;
+
 /**
- * Watches `page` against the timeline from `from` (ms of this process) for `ms`: the last moment it was off by more than
- * `within` or not playing, as ms after `from` (0: never), and every reading.
+ * Watches `page` against the timeline from `from` (ms of this process, e.g. the page's 'playing' event) until `from + ms`:
+ * the last moment it was off by more than `within` or not playing (or unreadable), as ms after `from` (0: never), and every
+ * reading. It fails rather than pass on nothing: `from` must be a real moment (> 0), not in the future (500 ms of slack)
+ * and at most min(5 s, ms / 2) old; and it must have read the page at least once per 250 ms of the window it watched.
  */
 export async function forGood(page, watch, from, ms, { within = 0.1, read } = {}) {
+  const began = Date.now();
+  if (!(Number.isFinite(from) && from > 0 && from <= began + 500 && began - from <= Math.min(FOR_GOOD_LATE, ms / 2))) {
+    throw new Error(`forGood: no moment to count from (from ${from}, ${Number.isFinite(from) ? began - from : '-'} ms ago)`);
+  }
   let lastBad = 0;
   const samples = [];
   while (Date.now() - from < ms) {
@@ -159,21 +280,28 @@ export async function forGood(page, watch, from, ms, { within = 0.1, read } = {}
     const t = Date.now() - from;
     samples.push(s ? `${t}:${s.playing ? s.error.toFixed(3) : '-'}` : `${t}:?`);
     if (!s || !s.playing || Math.abs(s.error) > within) lastBad = t;
-    await sleep(50);
+    await nap(50);
+  }
+  const needed = Math.floor((from + ms - Math.max(began, from)) / FOR_GOOD_EVERY);
+  if (samples.length < needed) {
+    throw new Error(`forGood: only ${samples.length} readings in ${from + ms - Math.max(began, from)} ms, ${needed} needed (one per ${FOR_GOOD_EVERY} ms): ${samples.join(' ')}`);
   }
   return { lastBad, samples };
 }
 
-/** Samples every page against the timeline every `every` ms for `ms`; the errors of the playing ones, and the readings. */
+/**
+ * Samples every page against the timeline every `every` ms for `ms`. While the timeline plays (not gathering), each page
+ * gives its error; one that is not playing, or cannot be read, counts as Infinity (off), as in the soak. Also every reading.
+ */
 export async function measure(pages, watch, ms, { every = 250, read } = {}) {
   const errors = [];
   const all = [];
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(every)) {
+  for (const end = Date.now() + ms; Date.now() < end; await nap(every)) {
     const t = watch.timeline();
     const now = await errorsOf(pages, watch, read);
     all.push(now);
     if (!t.playing || t.gathering) continue;
-    for (const s of now) if (s) errors.push(s.playing ? s.error : Infinity);
+    for (const s of now) errors.push(s && s.playing ? s.error : Infinity);
   }
   return { errors, all };
 }
@@ -334,10 +462,48 @@ export function processes() {
   return out;
 }
 
-/** The server's process group (npm, node): its memory in MB, and whether any ffmpeg runs in it. */
+/** The server's process group (npm, node): its memory in MB, and the ffmpeg (none allowed) and ffprobe (allowed) in it. */
 export function serverProcesses(pgid) {
   const group = processes().filter((p) => p.pgid === pgid);
-  return { mb: group.filter((p) => p.name === 'node' || p.name.startsWith('next')).reduce((s, p) => s + p.rss, 0) / 1024, ffmpeg: group.filter((p) => /ffmpeg|ffprobe/.test(p.name)).map((p) => p.name) };
+  return {
+    mb: group.filter((p) => p.name === 'node' || p.name.startsWith('next')).reduce((s, p) => s + p.rss, 0) / 1024,
+    ffmpeg: group.filter((p) => p.name === 'ffmpeg').map((p) => p.pid),
+    ffprobe: group.filter((p) => p.name === 'ffprobe').map((p) => p.pid),
+  };
+}
+
+/**
+ * A logging ffmpeg and ffprobe in `dir`/bin, to put first on the server's PATH (and FFMPEG_PATH, FFPROBE_PATH): each start is
+ * appended to `dir`/ffmpeg.log (ms, pid, parent pid, tool, arguments) and then runs the real one, found on PATH now
+ * (without the shim). `read()` gives every start as { at, pid, ppid, tool, args }.
+ */
+export function ffmpegShim(dir) {
+  const bin = path.join(dir, 'bin');
+  const log = path.join(dir, 'ffmpeg.log');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(log, '');
+  const real = (tool) => (process.env.PATH || '').split(':').filter((d) => d && path.resolve(d) !== path.resolve(bin))
+    .map((d) => path.join(d, tool)).find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return fs.statSync(f).isFile(); } catch { return false; } });
+  const q = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
+  for (const tool of ['ffmpeg', 'ffprobe']) {
+    const target = real(tool);
+    fs.writeFileSync(path.join(bin, tool), `#!/bin/sh
+printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$(date +%s%3N)" "$$" "$PPID" ${q(tool)} "$(printf '%s ' "$@" | tr '\\t\\n' '  ' | sed 's/ $//')" >> ${q(log)}
+${target ? `exec ${q(target)} "$@"` : `echo ${q(`${tool}: not found (rig shim)`)} >&2; exit 127`}
+`, { mode: 0o755 });
+  }
+  return {
+    dir: bin,
+    ffmpeg: path.join(bin, 'ffmpeg'),
+    ffprobe: path.join(bin, 'ffprobe'),
+    log,
+    read() {
+      return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => {
+        const [at, pid, ppid, tool, ...rest] = line.split('\t');
+        return { at: Number(at), pid: Number(pid), ppid: Number(ppid), tool, args: rest.join('\t') };
+      });
+    },
+  };
 }
 
 /** Every ffmpeg on this machine (the gate wants none of the server's, and the rig makes clips before it starts). */
@@ -361,7 +527,7 @@ export function loadBand({ procs = 8, low = 9, high = 15 } = {}) {
       const end = Date.now() + ms;
       while (os.loadavg()[0] < low) {
         if (Date.now() > end) throw new Error(`load did not reach ${low} within ${ms} ms: ${load()}`);
-        await sleep(2000);
+        await nap(2000);
       }
     },
     async close() {
@@ -371,7 +537,3 @@ export function loadBand({ procs = 8, low = 9, high = 15 } = {}) {
     },
   };
 }
-// RED STUB (temporary, not committed)
-export const nap = sleep;
-export async function trials() { throw new Error('no trials yet'); }
-export function ffmpegShim() { throw new Error('no shim yet'); }

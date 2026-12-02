@@ -3,8 +3,9 @@
 //
 // Each scenario needs 5 valid runs (GATE_RUNS); one failure fails it, with no retries and no widened limits. A run whose
 // cpuLag (worst event-loop delay of this process) exceeds 100 ms is discarded and repeated, counted and printed; more than
-// half discarded fails the scenario. The proofs carried from Task 10b (16 refreshes, 8 TV refreshes, lost film) are their
-// own repetitions under a load of 9-15 and are run once, with the load printed per refresh.
+// half discarded fails the scenario. A run over its limit is stopped (its waits throw) before it is cleaned up. The proofs
+// carried from Task 10b (16 refreshes, 8 TV refreshes, lost film) are their own repetitions under a load of 9-15 and run
+// once: each trial with a load reading outside 9-15 is discarded, printed and done again (gate.mjs trials).
 //
 // The real episode comes from PARTY_REAL_EPISODE (read only, its name never printed); the gate fails without it.
 // Run alone: node --test --test-concurrency=1 tests/party/rig/reliability.test.mjs   (a few hours)
@@ -13,18 +14,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { io } from 'socket.io-client';
 import { makeClip } from './clip.mjs';
 import { trackDir } from './reap.mjs';
-import { launch, sleep } from './browser.mjs';
+import { launch } from './browser.mjs';
 import { observe, screenPosition, errorAgainst } from './measure.mjs';
 import { startProxy } from './proxy.mjs';
 import { ready as adapterReady } from './adapterPage.mjs';
-import { at, button, click, fill, inSync, isPlaying, rigUnder, says, startFilmCutter, until, video } from './ui.mjs';
+import { at, button, click, fill, inSync, isPlaying, rigUnder, says, startFilmCutter, video } from './ui.mjs';
 import {
-  HIDDEN, MEMBERS, SLEEPS, aheadOf, errorOf, follow, forGood, gate, kbpsOf, key, load, loadBand, measure, onTimeline,
-  press, say, screenAt, scrub, shows, startFront, stats, stoppedAt, waitingSince, RUNS,
+  HIDDEN, MEMBERS, SLEEPS, aheadOf, errorOf, follow, forGood, gate, kbpsOf, key, loadBand, measure, nap, onTimeline,
+  press, redactor, say, screenAt, screenFrames, scrub, shows, startFront, stats, stoppedAt, trials, until, waitingSince, RUNS,
 } from './gate.mjs';
+
+/** Every wait of a run stops with it when the run goes over its limit (gate.mjs nap). */
+const sleep = nap;
 
 const clip = await makeClip({ seconds: 30 });
 const short = await makeClip({ seconds: 29 }); // the same picture, a second shorter
@@ -37,17 +42,17 @@ const R = rigUnder(after, [clip, short, five, ...(real ? [real] : [])]);
 const FIVE_KBPS = kbpsOf(five);
 
 /**
- * A gate scenario: `once(run)` is one run, `perRun` its own limit (ms). Everything a run opened is closed after it.
- * `runs` and `lagLimit` are the gate's (5, 100 ms) unless a proof says otherwise.
+ * A gate scenario: `once(run, rig)` is one run, `perRun` its own limit (ms): over it the run's waits stop (gate.mjs) before
+ * everything it opened is closed. `runs` and `lagLimit` are the gate's (5, 100 ms) unless a proof says otherwise.
+ * `redact(text)` is applied to a failure's message before anything prints it (the real episode).
  */
-function scenario(name, perRun, once, { runs = RUNS, lagLimit } = {}) {
+function scenario(name, perRun, once, { runs = RUNS, lagLimit, redact } = {}) {
   test(name, { timeout: perRun * (2 * runs + 1) + 900_000 }, async () => {
     const rig = await R.rig();
-    await gate(name, async (run) => {
-      let timer;
-      const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`run over its limit of ${perRun} ms`)), perRun); });
-      try { await Promise.race([once(run, rig), limit]); } finally { clearTimeout(timer); }
-    }, { runs, lagLimit, cpuLag: () => rig.cpuLag(), after: () => R.sweep() });
+    const run = redact
+      ? async (n) => { try { await once(n, rig); } catch (e) { const out = new Error(redact(String(e?.message ?? e))); out.stack = redact(String(e?.stack ?? out.message)); throw out; } }
+      : (n) => once(n, rig);
+    await gate(name, run, { runs, lagLimit, perRun, cpuLag: () => rig.cpuLag(), after: () => R.sweep() });
   });
 }
 
@@ -422,6 +427,9 @@ scenario('all members offline for 12 s: playing again 8 s after their return, no
 scenario('all members offline for 2 min: every seat back, paused, and the host resumes', 300_000, async (run, rig) => {
   const { p, proxies } = await alone(rig);
   const before = await names(p.code);
+  const heard = await p.host.eval('window.rig.timelines.length');
+  const left = await screenPosition(p.host); // where the picture was as they all went
+  const gone = Date.now();
   for (const x of proxies) x.set({ blackhole: true });
   await sleep(120_000);
   for (const x of proxies) x.set({ blackhole: false });
@@ -429,6 +437,17 @@ scenario('all members offline for 2 min: every seat back, paused, and the host r
     .catch(async () => { throw new Error(`seats: ${await names(p.code)} for ${before}`); });
   for (const x of p.all) await x.waitFor(`!!${video} && ${video}.paused`, 15_000);
   assert.equal(await shows(p.host), 'paused');
+  // 11.6: emptied for 30 s, the room pauses where the last member left. The pause step is published at that moment + 30 s
+  // (+ a lead of at most 1 s) with the position of that moment; the server's ms are this machine's (one clock in the rig).
+  const pause = (await p.host.eval(`window.rig.timelines.slice(${heard})`)).find((t) => !t.intent && !t.playing);
+  assert.ok(pause, 'no pause was heard after the return');
+  const emptied = [pause.at - 31_000, pause.at - 30_000]; // when the server saw the last one go
+  assert.ok(emptied[1] >= gone - 500 && emptied[0] <= gone + 15_000, `emptied ${emptied.map((x) => x - gone)} ms after they went: not when the last member left`);
+  const where = emptied.map((x) => left.position + (x - left.at) / 1000);
+  say(`2 min offline: paused at ${pause.position.toFixed(2)}, the last member left at ${where.map((x) => x.toFixed(2)).join('-')} (went at ${left.position.toFixed(2)})`);
+  assert.ok(pause.position >= where[0] - 0.25 && pause.position <= where[1] + 0.25, `paused at ${pause.position}, not where the last member left (${where})`);
+  const shown = await screenPosition(p.host);
+  assert.ok(Math.abs(shown.position - pause.position) <= 0.1, `the host shows ${shown.position}, the pause is at ${pause.position}`);
   await press(p.host, key(' '));
   const took = await inSync(p.all, 8000);
   say(`2 min offline: all seats back, resumed by the host, in sync ${took} ms after the press`);
@@ -546,9 +565,27 @@ scenario('three minutes of 50 fps: within 0.1 s on screen, host and guest agains
 });
 
 // ---- the real episode (PARTY_REAL_EPISODE)
+// The rig knows it only as the symlink real-episode.mkv (its title in the app is "Rig real-episode.mkv"). Its own name, path
+// and the titles embedded in it are replaced in every failure of these scenarios before anything prints it (redactor).
+
+/** Everything that could name the real episode: its path, the parts of it, and the titles embedded in the file. */
+function realSecrets() {
+  if (!real) return [];
+  const paths = [process.env.PARTY_REAL_EPISODE];
+  try { paths.push(fs.realpathSync(process.env.PARTY_REAL_EPISODE)); } catch { /* unreadable: the scenario fails on it */ }
+  const parts = paths.flatMap((x) => [x, ...x.split('/'), path.basename(x, path.extname(x))]).filter((x) => x.length >= 3);
+  let titles = [];
+  try {
+    const tags = JSON.parse(execFileSync('ffprobe', ['-v', 'quiet', '-show_entries', 'format_tags:stream_tags', '-of', 'json', real], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+    titles = [tags.format?.tags, ...(tags.streams ?? []).map((x) => x.tags)].filter(Boolean)
+      .flatMap((t) => Object.entries(t).filter(([k]) => /title|show|album|comment|description/i.test(k)).map(([, v]) => String(v)));
+  } catch { /* nothing read, nothing to hide beyond the path */ }
+  return [...parts, ...titles];
+}
+const redactReal = redactor(realSecrets());
 
 const needReal = () => assert.ok(real, 'PARTY_REAL_EPISODE must be set for the gate (read only; its name is never printed)');
-/** Seconds a page is off the timeline by currentTime (a real film shows no frame number). */
+/** Seconds a page is off the timeline by currentTime (extra output beside the picture's own measurement). */
 async function realError(x, watch) {
   const sent = Date.now();
   const r = await x.eval(`({ t: ${video}.currentTime, playing: !${video}.paused && !${video}.seeking })`);
@@ -586,26 +623,49 @@ scenario('a real episode: ten jumps while paused, then play, both within 0.1 s',
   }
   say(`real episode, ${Math.round(length)} s:\n${rows.join('\n')}`);
   clean(p.all);
-});
+}, { redact: redactReal });
 
-scenario('a real episode: three minutes, host and guest within 0.1 s of the timeline', 360_000, async () => {
+scenario('a real episode: three minutes on screen, host and guest within 0.1 s of the timeline', 360_000, async () => {
   needReal();
   const p = await R.party(real, { hostPage: await page(), guestPages: [await page()] });
   for (const x of p.all) await x.waitFor(isPlaying, 30_000);
   await sleep(5000);
-  const errors = [];
-  for (const end = Date.now() + 180_000; Date.now() < end; await sleep(250)) {
-    const t = p.watch.timeline();
-    const all = await Promise.all(p.all.map((x) => realError(x, p.watch)));
-    if (t.playing && !t.gathering) for (const s of all) errors.push(s.playing ? s.error : Infinity);
-  }
-  const s = stats(errors);
-  say(`real episode, 3 min by currentTime: ${JSON.stringify(s)}`);
-  assert.ok(s.p95 <= 0.1, JSON.stringify(s));
+  // On screen: each reading is the last frame presented (requestVideoFrameCallback: its mediaTime at its expectedDisplayTime),
+  // against the observer's timeline, every 250 ms; a page with no new frame for 250 ms, or unreadable, counts as off.
+  // By currentTime alongside, as extra output only.
+  const byTime = [];
+  const sampling = { on: true };
+  const extra = (async () => {
+    while (sampling.on) {
+      const t = p.watch.timeline();
+      const all = await Promise.all(p.all.map((x) => realError(x, p.watch).catch(() => null)));
+      if (t.playing && !t.gathering) for (const s of all) byTime.push(s && s.playing ? s.error : Infinity);
+      await sleep(500);
+    }
+  })();
+  let onScreen;
+  try { onScreen = stats((await measure(p.all, p.watch, 180_000, { read: screenFrames })).errors); } finally { sampling.on = false; await extra.catch(() => {}); }
+  say(`real episode, 3 min on screen (frames): ${JSON.stringify(onScreen)}; by currentTime: ${JSON.stringify(stats(byTime))}`);
+  assert.ok(onScreen.n >= 2 * 360 && onScreen.p95 <= 0.1, `on screen: ${JSON.stringify(onScreen)}`);
   clean(p.all);
-});
+}, { redact: redactReal });
 
 // ---- MUST before the gate (controller's additions); the unit side is tests/party/gate-must.test.ts
+
+/**
+ * As R.party, but it notes `started` (ms of this process) just before the host presses Start: the start can only be later,
+ * so a time measured from it is never shorter than the real one.
+ */
+async function partyStarted(file, hostPage, guestPages) {
+  const code = await R.create(hostPage, file);
+  for (const [i, g] of guestPages.entries()) await R.lobby(g, code, `Guest${i || ''}`);
+  const watch = await observe((await R.rig()).origin, code);
+  R.open.unshift(watch);
+  const started = Date.now();
+  await R.start(hostPage, code);
+  for (const g of guestPages) await g.waitFor(`${at(`/watch/${code}`)} && !!${video}`, 15_000);
+  return { host: hostPage, guest: guestPages[0], guests: guestPages, code, watch, all: [hostPage, ...guestPages], started };
+}
 
 scenario('MUST: a seek soon after the start does not wait for a hidden member still loading', 120_000, async (run, rig) => {
   const slow = await startFront(rig.port);
@@ -614,14 +674,14 @@ scenario('MUST: a seek soon after the start does not wait for a hidden member st
   slow.set({ kbps: Math.round(FIVE_KBPS * 0.2) }); // ready at a new place only after about 10 s
   away.cut(true); // the hidden one never loads, and stays expected for the 15 s of the start
   const hostPage = await page();
-  const p = await R.party(five, { hostPage, guestPages: [await page({ origin: slow.origin }), await page({ origin: away.origin, init: HIDDEN })] });
-  const started = Date.now();
+  const p = await partyStarted(five, hostPage, [await page({ origin: slow.origin }), await page({ origin: away.origin, init: HIDDEN })]);
+  const { started } = p;
   await continueNow(p.host); // the slow guest may still be filling 2 s
   await until(() => p.watch.timeline().playing, 20_000);
   await until(async () => !['loading', undefined].includes(await statusOf(hostPage, 'Guest')), 8000); // loaded: no longer given time
   const { rev } = p.watch.timeline();
   const pressed = await press(p.host, scrub(0.5));
-  assert.ok(pressed - started <= 8000, `the seek came ${pressed - started} ms after the start: too late to tell the 5 s from the 15 s`);
+  if (pressed - started > 8000) throw new Error(`harness: the seek came ${pressed - started} ms after the start: too late to tell the 5 s from the 15 s`);
   await until(() => p.watch.timeline().rev > rev, 3000);
   await until(() => p.watch.timeline().playing, 12_000).catch(() => {});
   const took = Date.now() - pressed;
@@ -636,16 +696,24 @@ scenario('MUST: a stall of someone else marks no member still loading', 150_000,
   staller.set({ kbps: Math.round(FIVE_KBPS * 0.3) }); // stalls soon after it plays
   late.cut(true); // Guest1 still loads, expected for the 15 s of the start
   const hostPage = await page();
-  const p = await R.party(five, { hostPage, guestPages: [await page({ origin: staller.origin }), await page({ origin: late.origin })] });
-  const started = Date.now();
+  const p = await partyStarted(five, hostPage, [await page({ origin: staller.origin }), await page({ origin: late.origin })]);
+  const { started } = p;
   const f = follow(p.watch);
   await continueNow(p.host);
   await until(() => p.watch.timeline().playing, 20_000);
   const played = f.steps.findIndex((s) => s.playing);
   await until(() => f.steps.some((s, i) => i > played && s.gathering), 12_000)
-    .catch(() => { throw new Error('no stall wait happened: the scenario proved nothing'); });
-  await until(() => p.watch.timeline().playing, 10_000);
-  say(`the stall wait ended ${Date.now() - started} ms after the start`);
+    .catch(() => { throw new Error('harness: no stall wait happened: the scenario proved nothing'); });
+  // Guest1's status while the stall wait lasts; the last one seen is its status when the wait ended.
+  let loadingAtEnd;
+  await until(async () => { loadingAtEnd = await statusOf(hostPage, 'Guest1'); return p.watch.timeline().playing; }, 10_000);
+  const ended = Date.now() - started;
+  say(`the stall wait ended ${ended} ms after the start; Guest1 was ${loadingAtEnd} then`);
+  // Only a stall wait that ended while Guest1 was still expected (within the 15 s of the start, or still loading) can show
+  // whether it marks a member still loading.
+  if (!(ended < 15_000 || loadingAtEnd === 'loading')) {
+    throw new Error(`harness: the stall wait ended ${ended} ms after the start and Guest1 was ${loadingAtEnd}, not loading: the scenario proved nothing`);
+  }
   late.cut(false);
   const seen = new Set();
   for (const end = Date.now() + 20_000; Date.now() < end; await sleep(250)) {
@@ -658,34 +726,35 @@ scenario('MUST: a stall of someone else marks no member still loading', 150_000,
   assert.ok(seen.has('insync'), `never in sync: ${[...seen]}`);
 });
 
-// ---- carried from Task 10b: under a load of 9-15 (8 busy processes held in the band), load printed per run
+// ---- carried from Task 10b: under a load of 9-15 (8 busy processes held in the band), load judged per trial
 
-scenario('16 refreshes at load 9-15: each within 0.1 s of the timeline for good by 8 s of playing', 900_000, async () => {
+// Each trial's load is read every second; a trial with any reading outside 9-15 is discarded, printed and done again, at
+// most as many times as there are trials (gate.mjs trials). The run itself is not discarded for cpuLag (printed instead).
+
+scenario('16 refreshes at load 9-15: each within 0.1 s of the timeline for good by 8 s of playing', 1_500_000, async () => {
   const band = loadBand();
   try {
     await band.ready();
     const p = await playing(five);
-    const rows = [];
-    const misses = [];
-    for (let i = 0; i < 16; i++) {
-      if (i === 8) { await press(p.host, scrub(0.02)); await onTimeline(p.all, p.watch, 15_000); }
+    let sought = false;
+    const kept = await trials(16, async (i) => {
+      if (i === 8 && !sought) { sought = true; await press(p.host, scrub(0.02)); await onTimeline(p.all, p.watch, 15_000); }
       const x = i % 2 ? p.guest : p.host;
-      const loadBefore = load();
       const refreshed = Date.now();
       await x.goto(`watch/${p.code}`, `!!${video}`);
       await x.waitFor(isPlaying, 15_000);
       const from = await playedAt(x);
       const { lastBad, samples } = await forGood(x, p.watch, from, 12_000);
-      rows.push(`#${i + 1} ${i % 2 ? 'guest' : 'host'}: ${lastBad} ms after playing, ${Math.round(from + lastBad - refreshed)} ms after the refresh, load ${loadBefore}-${load()}`);
-      if (lastBad > 8000) misses.push(`${rows.at(-1)}: ${samples.join(' ')}`);
-    }
-    say(`16 refreshes:\n${rows.join('\n')}`);
-    assert.deepEqual(misses, []);
+      return { row: `#${i + 1} ${i % 2 ? 'guest' : 'host'}: ${lastBad} ms after playing, ${Math.round(from + lastBad - refreshed)} ms after the refresh`, lastBad, samples };
+    }, { name: '16 refreshes' });
+    const rows = kept.map((k, i) => `${k.row}, load ${kept.loads[i].join('-')}`);
+    say(`16 refreshes (${kept.discarded} trials discarded for load):\n${rows.join('\n')}`);
+    assert.deepEqual(kept.flatMap((k, i) => (k.lastBad > 8000 ? [`${rows[i]}: ${k.samples.join(' ')}`] : [])), []);
     clean(p.all);
   } finally { await band.close(); }
 }, { runs: 1, lagLimit: Infinity });
 
-scenario('8 TV refreshes (no rate change) at load 9-15: within 0.15 s of the timeline for good by 8 s', 600_000, async (run, rig) => {
+scenario('8 TV refreshes (no rate change) at load 9-15: within 0.15 s of the timeline for good by 8 s', 1_000_000, async (run, rig) => {
   const band = loadBand();
   const tv = await launch(rig.origin);
   R.open.push(tv);
@@ -693,10 +762,7 @@ scenario('8 TV refreshes (no rate change) at load 9-15: within 0.15 s of the tim
     await band.ready();
     const src = `/api/stream?id=${rig.ids[path.basename(five)]}`;
     const began = Date.now() - 30_000; // the film has played for 30 s
-    const rows = [];
-    const misses = [];
-    for (let i = 0; i < 8; i++) {
-      const loadBefore = load();
+    const kept = await trials(8, async (i) => {
       await adapterReady(tv); // a new document each time
       const started = Date.now();
       await tv.eval(`(() => {
@@ -714,26 +780,26 @@ scenario('8 TV refreshes (no rate change) at load 9-15: within 0.15 s of the tim
         if (!s || !s.playing || !(Math.abs(s.offTimeline) <= 0.15)) lastBad = t;
         await sleep(50);
       }
-      rows.push(`#${i + 1}: ${lastBad} ms after the page started the film, load ${loadBefore}-${load()}`);
-      if (lastBad > 8000) misses.push(`${rows.at(-1)}: ${samples.join(' ')}`);
-    }
-    say(`8 TV refreshes:\n${rows.join('\n')}`);
-    assert.deepEqual(misses, []);
+      if (samples.length < 12_000 / 250) throw new Error(`only ${samples.length} readings in 12 s: ${samples.join(' ')}`);
+      return { row: `#${i + 1}: ${lastBad} ms after the page started the film`, lastBad, samples };
+    }, { name: '8 TV refreshes' });
+    const rows = kept.map((k, i) => `${k.row}, load ${kept.loads[i].join('-')}`);
+    say(`8 TV refreshes (${kept.discarded} trials discarded for load):\n${rows.join('\n')}`);
+    assert.deepEqual(kept.flatMap((k, i) => (k.lastBad > 8000 ? [`${rows[i]}: ${k.samples.join(' ')}`] : [])), []);
     assert.deepEqual(tv.errors, []);
   } finally { await band.close(); }
 }, { runs: 1, lagLimit: Infinity });
 
-scenario('a lost film found again at load 9-15: within 0.1 s of the timeline for good within 5 s, 6 rounds', 900_000, async (run, rig) => {
+scenario('a lost film found again at load 9-15: within 0.1 s of the timeline for good within 5 s, 6 rounds', 1_500_000, async (run, rig) => {
   const band = loadBand();
   const front = await startFilmCutter(rig.port);
   R.open.push(front);
   try {
     await band.ready();
     const p = await playing(five, { guestPages: [await page({ origin: front.origin })] });
-    const rows = [];
-    const misses = [];
-    for (const [round, share] of [0.9, 0.5, 0.2, 0.7, 0.35, 0.6].entries()) {
-      const loadBefore = load();
+    const shares = [0.9, 0.5, 0.2, 0.7, 0.35, 0.6];
+    const kept = await trials(6, async (round, attempt) => {
+      const share = attempt > round + 1 ? shares[(round + attempt) % shares.length] : shares[round]; // a new place when done again
       const errors = await p.guest.eval("window.rig.events.filter((e) => e.type === 'error').length");
       front.cut(true);
       await press(p.host, scrub(share));
@@ -743,11 +809,11 @@ scenario('a lost film found again at load 9-15: within 0.1 s of the timeline for
       front.cut(false);
       const back = Date.now();
       const { lastBad, samples } = await forGood(p.guest, p.watch, back, 10_000);
-      rows.push(`round ${round + 1}: ${lastBad} ms after the film could be had again, load ${loadBefore}-${load()}`);
-      if (lastBad > 5000) misses.push(`${rows.at(-1)}: ${samples.join(' ')}`);
-    }
-    say(`lost film:\n${rows.join('\n')}`);
-    assert.deepEqual(misses, []);
+      return { row: `round ${round + 1} (${(share * 300).toFixed(0)} s): ${lastBad} ms after the film could be had again`, lastBad, samples };
+    }, { name: 'lost film' });
+    const rows = kept.map((k, i) => `${k.row}, load ${kept.loads[i].join('-')}`);
+    say(`lost film (${kept.discarded} trials discarded for load):\n${rows.join('\n')}`);
+    assert.deepEqual(kept.flatMap((k, i) => (k.lastBad > 5000 ? [`${rows[i]}: ${k.samples.join(' ')}`] : [])), []);
     clean(p.all);
   } finally { await band.close(); }
 }, { runs: 1, lagLimit: Infinity });
