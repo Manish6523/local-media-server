@@ -739,8 +739,8 @@ test('the file is there: it cannot be played, after one more try in case it has 
     assert.deepEqual([x.say(), x.v.loadCalls], [BROKEN, 1], `${status}`);
     x.fail();
     await settle();
-    x.run(60_000);
-    assert.deepEqual([x.say(), x.v.loadCalls, x.asked.length], [BROKEN, 1, 1], 'a second error 4 settles it');
+    x.run(59_900);
+    assert.deepEqual([x.say(), x.v.loadCalls, x.asked.length], [BROKEN, 1, 1], 'a second error 4 settles it, for a minute');
     t.mock.timers.reset();
   }
   const back = refused(t);
@@ -749,6 +749,60 @@ test('the file is there: it cannot be played, after one more try in case it has 
   back.v.readyState = 4;
   back.v.fire('loadedmetadata', 'loadeddata', 'canplay');
   assert.deepEqual(back.say(), [true, false, false, false], 'it had come back');
+});
+
+test('unplayable after the file was there: asked again a minute later, in case the server only came and went', async (t) => {
+  const x = refused(t);
+  x.asked[0].answer(206);
+  await settle();
+  x.fail();
+  await settle();
+  x.run(59_900);
+  assert.deepEqual([x.say(), x.asked.length], [BROKEN, 1]);
+  x.run(100);
+  assert.deepEqual([x.say(), x.asked.length], [BROKEN, 2], 'still unplayable while it is asked');
+  x.asked[1].answer(503);
+  await settle();
+  assert.deepEqual(x.say(), LOST);
+  x.run(1000);
+  assert.equal(x.v.loadCalls, 2, 'loaded again as a lost film');
+  x.v.readyState = 4;
+  x.v.fire('loadedmetadata', 'canplay');
+  assert.deepEqual(x.say(), [true, false, false, false]);
+  t.mock.timers.reset();
+
+  const still = refused(t); // the server keeps saying it is there: one more load each minute
+  for (let i = 1; i <= 3; i++) {
+    still.asked.at(-1)!.answer(200);
+    await settle();
+    assert.deepEqual([still.say(), still.v.loadCalls], [BROKEN, i]);
+    still.fail();
+    await settle();
+    still.run(60_000);
+    assert.equal(still.asked.length, i + 1);
+  }
+  t.mock.timers.reset();
+  const gone = refused(t); // another film meanwhile: nothing is asked of the old one
+  gone.asked[0].answer(206);
+  await settle();
+  gone.fail();
+  await settle();
+  gone.v.error = null;
+  gone.v.attrs.src = '/api/stream?id=8';
+  gone.v.fire('emptied', 'loadstart');
+  gone.run(120_000);
+  assert.equal(gone.asked.length, 1);
+});
+
+test('only the answer is read: the body is given up as soon as the status is there', async (t) => {
+  for (const status of [200, 206, 404, 503]) {
+    const x = refused(t);
+    assert.equal(x.asked[0].signal.aborted, false);
+    x.asked[0].answer(status);
+    await settle();
+    assert.equal(x.asked[0].signal.aborted, true, `${status}`);
+    t.mock.timers.reset();
+  }
 });
 
 test('lost at first, and then not playable', async (t) => {

@@ -78,6 +78,8 @@ export class VideoAdapter implements PlayerAdapter {
   /** A browser calls a film it could not get and one it cannot play the same: what the server says of it. */
   private answer: 'lost' | 'missing' | 'there' | null = null;
   private asking: AbortController | null = null;
+  /** Unplayable although the file was there: asked again in a while, as the server may only have come and gone. */
+  private askAgain: ReturnType<typeof setTimeout> | null = null;
   private brokenAt = -Infinity;
   private isBroken = false;
   private retries = 0;
@@ -354,7 +356,20 @@ export class VideoAdapter implements PlayerAdapter {
   /** Whether it is the film that this browser cannot play, or only the way to it. */
   private ask(): void {
     const { el, src } = this;
-    if (!el || src === null || this.answer === 'there') return;
+    if (!el || src === null) return;
+    if (this.answer === 'there') {
+      this.askAgain ??= setTimeout(() => {
+        this.askAgain = null;
+        if (this.el?.error?.code === 4 && this.answer === 'there') this.question();
+      }, BROKEN_EVERY);
+      return;
+    }
+    this.question();
+  }
+
+  private question(): void {
+    const { src } = this;
+    if (src === null) return;
     this.stopAsking();
     const asking = (this.asking = new AbortController());
     const timer = setTimeout(() => asking.abort(), ASK_LIMIT);
@@ -370,6 +385,8 @@ export class VideoAdapter implements PlayerAdapter {
     const { asking } = this;
     this.asking = null;
     asking?.abort();
+    if (this.askAgain !== null) clearTimeout(this.askAgain);
+    this.askAgain = null;
   }
 
   private onAnswer(status: number): void {
