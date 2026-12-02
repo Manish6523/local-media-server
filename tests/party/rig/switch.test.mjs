@@ -659,6 +659,7 @@ test('solo: plays by itself, seeks, resumes, changes audio and falls back to HLS
   await click(page, button('Playback Speed'));
   await click(page, `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '1.5x')`);
   assert.equal(await page.eval(`${video}.playbackRate`), 1.5);
+  await page.goto('api/system-info'); // which saves where it was
   await page.eval(`fetch('/api/watch-progress', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: ${id}, currentTime: 60, duration: 180 }) })`);
   await page.goto(`player/${id}`, `!!${video}`);
   await page.waitFor(`${says('Resuming from 1:00')} && ${video}.currentTime >= 60 && ${video}.currentTime < 66`, 10_000);
@@ -677,6 +678,58 @@ test('solo: plays by itself, seeks, resumes, changes audio and falls back to HLS
   if (await page.eval(`${video}.paused`)) await page.eval(key(' ')); // it does not always start by itself
   await page.waitFor(`${video}.currentTime > 1`, 25_000);
   await R.close(page);
+});
+
+test('the progress is saved every 5 s while playing, on a pause and on leaving; in a party by the host alone', T(180_000), async () => {
+  const saves = (page) => page.eval('window.rig.progress');
+  const stored = async (id) => (await (await fetch(`${(await R.rig()).origin}/api/media?id=${id}`)).json()).watch_progress;
+  const check = async (page, from) => {
+    await sleep(21_000);
+    const all = (await saves(page)).slice(from);
+    assert.ok(all.length >= 4 && all.length <= 5, `${all.length} in 21 s`);
+    for (const [i, x] of all.slice(1).entries()) {
+      const gap = x.at - all[i].at;
+      assert.ok(gap > 4500 && gap < 6000, `${gap} ms apart`);
+      assert.ok(Math.abs(x.currentTime - all[i].currentTime - gap / 1000) < 1, 'the position then');
+    }
+    assert.ok(Math.abs(all.at(-1).currentTime - await position(page)) < 6 && all.at(-1).duration > 100);
+  };
+  const solo = await R.page();
+  const id = await R.idOf(long);
+  await solo.goto(`player/${id}`, `!!${video}`);
+  await solo.waitFor(isPlaying, 15_000);
+  await solo.eval(scrub(0.5));
+  await solo.waitFor(`${video}.currentTime > 90`, 5000);
+  await check(solo, (await saves(solo)).length);
+  await sleep(2000);
+  await solo.eval(key(' '));
+  await solo.waitFor(`${video}.paused`);
+  await until(async () => Math.abs(await stored(id) - await position(solo)) < 1.5, 1000);
+  const n = (await saves(solo)).length;
+  await sleep(6000);
+  assert.equal((await saves(solo)).length, n, 'not while paused');
+  await solo.eval(key(' '));
+  await solo.waitFor(`!${video}.paused`);
+  await sleep(2000);
+  const at1 = await position(solo);
+  await solo.eval("window.next.router.push('/movies')");
+  await solo.waitFor(at('/movies'), 10_000);
+  await until(async () => Math.abs(await stored(id) - at1) < 2, 3000);
+  await solo.goto(`player/${id}`, `!!${video}`);
+  await solo.waitFor(`${isPlaying} && ${video}.currentTime > 90`, 15_000);
+  await sleep(3000);
+  const at2 = await position(solo);
+  await solo.cdp('Page.close').catch(() => {}); // the tab goes
+  await until(async () => Math.abs(await stored(id) - at2) < 2, 3000);
+  await R.close(solo);
+
+  const p = await running();
+  await check(p.host, (await saves(p.host)).length);
+  await press(p.host, key(' '));
+  await p.host.waitFor(`${video}.paused`, 3000);
+  await sleep(500);
+  await until(async () => Math.abs(await stored(await R.idOf(five)) - await position(p.host)) < 1.5, 2000);
+  assert.deepEqual(await saves(p.guest), []);
 });
 
 test('an old client is told to update', T(60_000), async () => {

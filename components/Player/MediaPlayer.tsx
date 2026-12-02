@@ -92,9 +92,10 @@ export default function MediaPlayer({
     exactDuration,
     watchPartyMode ? 0 : initialWatchProgress,
     watchPartyMode !== undefined,
+    !watchPartyMode || watchPartyMode.isHost,
   );
 
-  const party = usePartyControls(watchPartyMode, videoRef, mediaId, state);
+  const party = usePartyControls(watchPartyMode, videoRef, state);
   const isPlaying = watchPartyMode ? watchPartyMode.playing : state.isPlaying;
   const currentTime = party.shownSeek ?? state.currentTime;
   const wpTogglePlay = watchPartyMode ? party.toggle : togglePlay;

@@ -23,17 +23,13 @@ const SKIP = 10;
 const SEEK_SHOWN = 1500;
 /** Closing the picture-in-picture window also pauses, and either may come first (ms). */
 const PIP_CLOSING = 500;
-const SAVE_INTERVAL = 5000;
-const SAVE_FROM = 5;
 
 export function usePartyControls(
   mode: WatchPartyMode | undefined,
   videoRef: RefObject<HTMLVideoElement | null>,
-  mediaId: string,
   state: PlayerState,
 ) {
   const isParty = mode !== undefined;
-  const isHost = mode?.isHost ?? false;
   const adapter = mode?.adapter;
   const { duration } = state;
 
@@ -137,21 +133,6 @@ export function usePartyControls(
 
   const hasAudio = state.audioTracks.length > 0;
   useEffect(() => adapter?.setExpectsAudio(hasAudio), [adapter, hasAudio]);
-
-  // One shared row per title: the host's.
-  useEffect(() => {
-    if (!isHost) return;
-    const timer = setInterval(() => {
-      const v = videoRef.current;
-      if (!v || v.paused || v.currentTime < SAVE_FROM) return;
-      fetch("/api/watch-progress", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: parseInt(mediaId, 10), currentTime: v.currentTime, duration: duration || v.duration || 1 }),
-      }).catch(() => {});
-    }, SAVE_INTERVAL);
-    return () => clearInterval(timer);
-  }, [isHost, videoRef, mediaId, duration]);
 
   return { toggle, seek, skipBack, skipForward, shownSeek };
 }

@@ -46,13 +46,14 @@ export function usePlayer(
   exactDuration: number, 
   initialWatchProgress: number = 0,
   /** Played by the party's controller: the file itself, nothing on its own. */
-  isParty: boolean = false
+  isParty: boolean = false,
+  /** One shared row per title: in a party the host's. */
+  savesProgress: boolean = true
 ) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipAnimTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const progressInterval = useRef<ReturnType<typeof setInterval> | null>(null);
   const hasResumed = useRef(false);
 
   const [state, setState] = useState<PlayerState>({
@@ -101,29 +102,35 @@ export function usePlayer(
     }
   }, [showResumeToast]);
 
-  // Progress saver interval
+  // Progress: every 5 s while playing, and where it stops, be it a pause, another page or a closed tab
+  const progressRef = useRef({ currentTime: 0, duration: 1, isPlaying: false });
   useEffect(() => {
-    if (isParty || !state.isPlaying || state.currentTime < 5) {
-      if (progressInterval.current) clearInterval(progressInterval.current);
-      return;
-    }
-
-    progressInterval.current = setInterval(() => {
-      fetch("/api/watch-progress", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: parseInt(mediaId, 10),
-          currentTime: state.currentTime,
-          duration: state.duration || exactDuration || 1
-        })
-      }).catch(() => {});
-    }, 5000);
-
+    progressRef.current = { currentTime: state.currentTime, duration: state.duration || exactDuration || 1, isPlaying: state.isPlaying };
+  });
+  const saveProgress = useCallback((last: boolean) => {
+    const { currentTime, duration } = progressRef.current;
+    if (currentTime < 5) return;
+    const body = JSON.stringify({ id: parseInt(mediaId, 10), currentTime, duration });
+    // A page on its way out may not send a fetch at all; a beacon is meant for it.
+    if (last && navigator.sendBeacon?.("/api/watch-progress", body)) return;
+    fetch("/api/watch-progress", { method: "PUT", headers: { "Content-Type": "application/json" }, body }).catch(() => {});
+  }, [mediaId]);
+  useEffect(() => {
+    if (!savesProgress) return;
+    const timer = setInterval(() => { if (progressRef.current.isPlaying) saveProgress(false); }, 5000);
+    const onHide = () => saveProgress(true);
+    window.addEventListener("pagehide", onHide);
     return () => {
-      if (progressInterval.current) clearInterval(progressInterval.current);
+      clearInterval(timer);
+      window.removeEventListener("pagehide", onHide);
+      onHide();
     };
-  }, [isParty, state.isPlaying, state.currentTime, state.duration, mediaId, exactDuration]);
+  }, [savesProgress, saveProgress]);
+  const wasPlaying = useRef(false);
+  useEffect(() => {
+    if (savesProgress && wasPlaying.current && !state.isPlaying) saveProgress(true);
+    wasPlaying.current = state.isPlaying;
+  }, [savesProgress, saveProgress, state.isPlaying]);
 
   // If in HLS mode or user selects an alternate audio track on an MP4, transcode on server
   const needsTranscode = !isParty && (streamMode === "hls" || state.activeAudioTrack > 0);
