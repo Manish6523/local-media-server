@@ -207,7 +207,7 @@ test('Test Connection gives up on a server that never answers', async () => {
   try {
     await quick.goto('settings.html');
     await quick.waitFor('!!window.settingsApp');
-    server.state.hang.add('/api/system-info');
+    server.state.hang.add('/api/tv-pair/status'); // the connection test (plan 3 Task 5)
     await quick.eval("document.getElementById('btn-test-connection').click()");
     await quick.waitFor("/Could not reach/.test(document.getElementById('server-status-msg').innerText)", 3000);
   } finally { await quick.close(); }

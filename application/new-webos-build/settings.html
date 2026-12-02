@@ -296,23 +296,23 @@
       </div>
 
       <div class="flex flex-col gap-2">
-        <span class="text-[11px] font-mono-tag uppercase tracking-wider text-white/55">Code (Up/Down or the number keys)</span>
-        <div id="pair-code" class="flex items-center gap-3"></div>
-      </div>
-
-      <div class="flex flex-col gap-2">
         <label for="pair-name" class="text-[11px] font-mono-tag uppercase tracking-wider text-white/55">Name of this TV</label>
         <input id="pair-name" type="text" maxlength="40"
           class="focusable w-full px-4 py-3.5 rounded-2xl bg-black/35 border border-white/15 text-white text-sm outline-none transition-all">
       </div>
 
-      <div class="flex items-center justify-between gap-4 pt-4 border-t border-white/10">
-        <span id="pair-msg" class="text-sm font-medium text-white/75"></span>
-        <div class="flex items-center gap-3 shrink-0">
-          <button id="pair-cancel" class="hidden focusable px-6 py-3 rounded-full apple-glass text-sm font-semibold text-white">Cancel</button>
-          <button id="pair-submit" class="focusable px-8 py-3 rounded-full bg-white text-black font-bold text-sm shadow-lg">Pair</button>
+      <div class="flex flex-col gap-2">
+        <span class="text-[11px] font-mono-tag uppercase tracking-wider text-white/55">Code (Up/Down or the number keys, then Pair)</span>
+        <div class="flex items-center justify-between gap-4">
+          <div id="pair-code" class="flex items-center gap-3"></div>
+          <div class="flex items-center gap-3 shrink-0">
+            <button id="pair-submit" class="focusable px-8 py-3 rounded-full bg-white text-black font-bold text-sm shadow-lg">Pair</button>
+            <button id="pair-cancel" class="hidden focusable px-6 py-3 rounded-full apple-glass text-sm font-semibold text-white">Cancel</button>
+          </div>
         </div>
       </div>
+
+      <p id="pair-msg" class="text-sm font-medium text-white/75 min-h-[1.25rem]"></p>
     </div>
   </section>
 

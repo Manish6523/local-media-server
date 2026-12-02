@@ -108,7 +108,8 @@ const UI = {
       if (at === -1) return;
       const k = e.keyCode;
       const cell = cells[at];
-      const now = alphabet.indexOf(cell.getAttribute('data-value') || '');
+      const shown = cell.getAttribute('data-value') || '';
+      const now = shown ? alphabet.indexOf(shown) : -1;
       let ch = '';
       if (k >= 50 && k <= 57) ch = String(k - 48);
       else if (k >= 98 && k <= 105) ch = String(k - 96);

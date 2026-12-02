@@ -14,7 +14,7 @@ import { APP_DIR, launch, sleep } from './harness.mjs';
 const ROOT = process.env.VIDLOCK_ROOT || path.resolve(APP_DIR, '../..');
 const built = fs.existsSync(path.join(ROOT, '.next/BUILD_ID'));
 const opts = { skip: built ? false : 'run `npm run build` at the repository root first' };
-let dir, server, origin, ids, output = '';
+let dir, server, origin, ids, tvToken, output = '';
 
 const freePort = () => new Promise((resolve) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
@@ -56,10 +56,15 @@ before(async () => {
   for (const s of [server.stdout, server.stderr]) s.on('data', (d) => { output += d; });
   origin = `http://127.0.0.1:${env.PORT}`;
   for (let i = 0; i < 240; i++) {
-    if (await fetch(`${origin}/api/system-info`).then((r) => r.ok, () => false)) return;
+    if (await fetch(`${origin}/api/system-info`).then((r) => r.ok, () => false)) break;
     await sleep(250);
   }
-  throw new Error(`Server did not start:\n${output.slice(-2000)}`);
+  if (!(await fetch(`${origin}/api/system-info`).then((r) => r.ok, () => false))) throw new Error(`Server did not start:\n${output.slice(-2000)}`);
+  // The TV app works only once paired: pair it the way the PC settings page and the TV do.
+  const { code } = await (await fetch(`${origin}/api/tv-pair/code`, { method: 'POST' })).json();
+  ({ token: tvToken } = await (await fetch(`${origin}/api/tv-pair`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, name: 'Test TV' })
+  })).json());
 }, { timeout: 120000 });
 
 after(async () => {
@@ -71,7 +76,7 @@ after(async () => {
 });
 
 async function withPage(fn) {
-  const page = await launch(origin);
+  const page = await launch(origin, { tvToken });
   try { await fn(page); } finally { await page.close(); }
 }
 

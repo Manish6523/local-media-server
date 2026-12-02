@@ -90,6 +90,7 @@ export async function startServer() {
         .filter((m) => m.type === 'movie' || (!seen.has(m.title) && seen.add(m.title))));
     }
     if (p === '/api/config') return send(200, req.method === 'GET' ? state.config : { success: true });
+    if (p === '/api/tv-pair/status') return send(200, { ok: true, paired: true });
     if (p === '/api/system-info') return send(200, { version: '0.2.2', type: 'Linux', platform: 'linux', release: '1', gpu: {} });
     if (p === '/api/media-info') return send(200, { videoCodec: 'h264', audioCodec: 'aac', container: 'mp4', streamingTier: 'direct' });
     if (p === '/api/audio-tracks') return send(200, [{ index: 0, label: 'English' }]);
@@ -167,7 +168,7 @@ export async function launch(origin, { width = 1920, height = 1080, init = '', t
   await cdp('Runtime.enable');
   await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.addScriptToEvaluateOnNewDocument', {
-    source: `try { localStorage.setItem('vidlock_server_ip', ${JSON.stringify(origin)}); ${tvToken ? `if (!localStorage.getItem('vidlock_tv_token')) localStorage.setItem('vidlock_tv_token', ${JSON.stringify(tvToken)});` : ''} } catch (e) {}\n${init}`
+    source: `try { localStorage.setItem('vidlock_server_ip', ${JSON.stringify(origin)}); ${tvToken ? `if (!sessionStorage.getItem('__tvTokenSet')) { sessionStorage.setItem('__tvTokenSet', '1'); localStorage.setItem('vidlock_tv_token', ${JSON.stringify(tvToken)}); }` : ''} } catch (e) {}\n${init}`
   });
 
   const page = {
