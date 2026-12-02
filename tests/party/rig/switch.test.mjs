@@ -799,7 +799,27 @@ test('a real episode: ten jumps while paused, then play, both within 0.1 s', { t
   };
   const rows = [];
   const settled = [];
+  /** What each page did and said from `from` (ms of this process) on, to understand a failed round. */
+  const log = async (from, samples) => {
+    const lines = [`samples (ms after the press: host/guest error, - not playing): ${samples.join(' ')}`];
+    for (const [name, page] of [['host', p.host], ['guest', p.guest]]) {
+      const t = await page.eval(`(() => {
+        const r = window.rig, base = performance.timeOrigin + performance.now() - (Date.now() - ${from});
+        const ms = (at) => Math.round(at - base);
+        return [
+          'actions: ' + r.calls.filter((c) => c.at >= base).map((c) => c.name + '@' + ms(c.at) + (c.value === undefined ? '' : '=' + c.value.toFixed(3))).join(' '),
+          'rate: ' + r.rates.filter((c) => c.at >= base).map((c) => c.value + '@' + ms(c.at)).join(' '),
+          'events: ' + r.events.filter((e) => e.at >= base && ['seeking', 'playing', 'waiting', 'pause', 'play', 'error'].includes(e.type)).map((e) => e.type + '@' + ms(e.at) + '=' + e.position.toFixed(2)).join(' '),
+          'timelines: ' + r.timelines.filter((x) => x.at >= base).map((x) => 'rev' + x.rev + (x.playing ? ' play' : ' paused') + (x.gathering ? ' gathering' : '') + ' ' + x.position.toFixed(2) + ' at ' + Math.round(x.at - base) + '@' + ms(x.at)).join(' | '),
+          'reports: ' + r.reports.filter((x) => x.at >= base).map((x) => ms(x.at) + ':rev' + x.rev + ' ' + x.position.toFixed(2) + ' buf ' + x.buffered.toFixed(1) + (x.loaded ? '' : ' NOT-LOADED') + (x.stalled ? ' STALLED' : '') + (x.blocked ? ' BLOCKED' : '')).join(' | '),
+        ].join('\\n');
+      })()`);
+      lines.push(`${name}:\n${t}`);
+    }
+    return lines.join('\n');
+  };
   for (let i = 0; i < 10; i++) {
+    const began = Date.now();
     await press(p.host, key(' '));
     await until(() => !p.watch.timeline().intent);
     const share = 0.03 + Math.random() * 0.9;
@@ -809,8 +829,10 @@ test('a real episode: ten jumps while paused, then play, both within 0.1 s', { t
     const pressed = Date.now();
     await until(() => p.watch.timeline().playing, 12_000);
     let good = null;
+    const samples = [];
     while (Date.now() - pressed < 8000) {
       const [h, g] = [await error(p.host), await error(p.guest)];
+      samples.push(`${Date.now() - pressed}:${h.playing ? h.error.toFixed(3) : '-'}/${g.playing ? g.error.toFixed(3) : '-'}`);
       const ok = h.playing && g.playing && Math.abs(h.error) <= 0.1 && Math.abs(g.error) <= 0.1;
       if (!ok) good = null; else good ??= Date.now() - pressed;
       await sleep(50);
@@ -820,6 +842,7 @@ test('a real episode: ten jumps while paused, then play, both within 0.1 s', { t
     for (let k = 0; k < 10; k++) { const [h, g] = [await error(p.host), await error(p.guest)]; last.push(h.error, g.error, h.error - g.error); await sleep(100); }
     settled.push(...last);
     rows.push(`${Math.round(share * length)} s: in sync after ${good} ms, then ${stats(last).worst}`);
+    if (!(good !== null && stats(last).worst <= 0.1)) say(`round ${i + 1} failed (pause pressed at 0 ms; play pressed at ${pressed - began} ms):\n${await log(began, samples)}`.replace(/\n/g, '\n# '));
     assert.ok(good !== null && stats(last).worst <= 0.1, rows.at(-1));
   }
   say(`real episode, ${Math.round(length)} s:\n# ${rows.join('\n# ')}\n# all: ${JSON.stringify(stats(settled))}`);

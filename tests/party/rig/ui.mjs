@@ -8,13 +8,25 @@ import { observe, screenPosition, gap } from './measure.mjs';
 
 /** Runs before the page: notes what is done to the video and by whom, what it shows, and what is asked of the server. */
 export const WATCH = `(() => {
-  const r = window.rig = { calls: [], events: [], frames: [], progress: [], actions: {}, inPress: false, errors: [] };
+  const r = window.rig = { calls: [], events: [], frames: [], progress: [], actions: {}, inPress: false, errors: [], reports: [], timelines: [], rates: [] };
   const now = () => performance.timeOrigin + performance.now();
-  const note = (name) => r.calls.push({ name, at: now(), inPress: r.inPress });
+  const note = (name, value) => r.calls.push({ name, at: now(), inPress: r.inPress, value });
   const P = HTMLMediaElement.prototype;
   for (const name of ['play', 'pause']) { const real = P[name]; P[name] = function (...a) { note(name); return real.apply(this, a); }; }
   const time = Object.getOwnPropertyDescriptor(P, 'currentTime');
-  Object.defineProperty(P, 'currentTime', { ...time, set(t) { note('seek'); time.set.call(this, t); } });
+  Object.defineProperty(P, 'currentTime', { ...time, set(t) { note('seek', t); time.set.call(this, t); } });
+  const rate = Object.getOwnPropertyDescriptor(P, 'playbackRate');
+  Object.defineProperty(P, 'playbackRate', { ...rate, set(x) { if (x !== this.playbackRate) r.rates.push({ at: now(), value: x }); rate.set.call(this, x); } });
+  // What the page tells the server, and the timelines it hears (socket.io frames over the WebSocket).
+  const frame = (data) => { const i = typeof data === 'string' ? data.indexOf('[') : -1; try { return i < 0 ? null : JSON.parse(data.slice(i)); } catch { return null; } };
+  const WS = window.WebSocket;
+  window.WebSocket = class extends WS {
+    constructor(...a) {
+      super(...a);
+      this.addEventListener('message', (e) => { const m = frame(e.data); if (m && m[0] === 'party:timeline') { r.timelines.push({ at: now(), ...m[1] }); if (r.timelines.length > 500) r.timelines.shift(); } });
+    }
+    send(data) { const m = frame(data); if (m && m[0] === 'party:report') { r.reports.push({ at: now(), ...m[1] }); if (r.reports.length > 500) r.reports.shift(); } return super.send(data); }
+  };
   for (const type of ['loadedmetadata', 'loadeddata', 'play', 'playing', 'pause', 'seeking', 'waiting', 'error', 'emptied'])
     document.addEventListener(type, (e) => {
       if (e.target.tagName !== 'VIDEO') return;
