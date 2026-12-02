@@ -38,9 +38,10 @@ export const WATCH = `(() => {
       }
     }, true);
   const ask = window.fetch;
-  window.fetch = function (url, o) { if (String(url).includes('/api/watch-progress')) r.progress.push({ at: now(), ...JSON.parse(o.body) }); return ask.apply(this, arguments); };
+  // A final save (a pause, leaving) is a fetch kept alive, or a beacon: final: true. The 5 s saves are plain fetches.
+  window.fetch = function (url, o) { if (String(url).includes('/api/watch-progress')) r.progress.push({ at: now(), final: !!(o && o.keepalive), ...JSON.parse(o.body) }); return ask.apply(this, arguments); };
   const beacon = navigator.sendBeacon && navigator.sendBeacon.bind(navigator);
-  if (beacon) navigator.sendBeacon = (url, data) => { if (String(url).includes('/api/watch-progress')) r.progress.push({ at: now(), beacon: true, ...JSON.parse(data) }); return beacon(url, data); };
+  if (beacon) navigator.sendBeacon = (url, data) => { if (String(url).includes('/api/watch-progress')) r.progress.push({ at: now(), beacon: true, final: true, ...JSON.parse(data) }); return beacon(url, data); };
   if (navigator.mediaSession) {
     const set = MediaSession.prototype.setActionHandler;
     MediaSession.prototype.setActionHandler = function (name, fn) { r.actions[name] = fn; return set.call(this, name, fn); };
@@ -107,8 +108,10 @@ export function rigUnder(after, clips, { series = [] } = {}) {
       await page.waitFor(`!!${modal} && [...${modal}.querySelectorAll('button')].some((b) => b.textContent.includes(${JSON.stringify(title)}))`, 10_000);
       await click(page, `[...${modal}.querySelectorAll('button')].find((b) => b.textContent.includes(${JSON.stringify(title)}))`);
       await fill(page, 'Enter your name...', name);
-      await click(page, button('Create Room'));
       // A title a host has watched before offers Resume / Start over instead (progress is shared): from the start, as before.
+      // Either may be there first; one pressed while its progress is still asked for waits for the answer.
+      await page.waitFor(`!!${button('Create Room')} || !!${button('Start over')}`, 10_000);
+      if (!(await page.eval(`!!${button('Start over')}`))) await click(page, button('Create Room'));
       await page.waitFor(`!!${modal}.querySelector('input[readonly]') || !!${button('Start over')}`, 10_000);
       if (await page.eval(`!!${button('Start over')}`)) await click(page, button('Start over'));
       await page.waitFor(`!!${modal}.querySelector('input[readonly]')`, 10_000);

@@ -101,7 +101,10 @@ export function usePartyCommands(timeline: Timeline | null): { playing: boolean;
     if (!presses.list.length) return;
     const session = getSession();
     const timer = setTimeout(() => setPresses(NO_PRESSES), SHOW_PRESS);
-    const hear = () => setPresses((p) => answered(p, session.getState().timeline));
+    const hear = () => {
+      const t = session.getState().timeline; // read now: an updater may run later
+      setPresses((p) => answered(p, t));
+    };
     const unsubscribe = session.subscribe(hear);
     hear(); // what came between the press and now
     return () => {

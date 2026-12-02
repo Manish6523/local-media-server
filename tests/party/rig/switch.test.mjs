@@ -693,12 +693,17 @@ test('solo: plays by itself, seeks, resumes, changes audio and falls back to HLS
 
   await page.goto(`player/${await R.idOf(two)}`, `!!${video}`);
   await page.waitFor(isPlaying, 15_000);
+  await click(page, button('Playback Speed'));
+  await click(page, `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '1.25x')`);
   await click(page, button('Audio Options'));
   await sleep(200);
   await page.eval(`(() => { const menu = [...document.querySelectorAll('button')].filter((b) => /Unknown|Handler|und|aac/i.test(b.textContent)); menu[1].click(); })()`);
   await page.waitFor(`performance.getEntriesByType('resource').some((e) => e.name.includes('/api/hls/'))`, 10_000);
   await page.waitFor(`${video}.readyState >= 2 && ${video}.currentTime > 0.5`, 20_000);
-  // The new element (another key) has the player's listeners: the button follows it, the clock moves, the 5 s save runs.
+  // The new element (another key) has the chosen speed, and the player's listeners: the button follows it, the clock moves,
+  // the 5 s save runs.
+  assert.equal(await page.eval(`${video}.playbackRate`), 1.25, 'the speed carries over to the new element');
+  assert.ok(await page.eval(says('1.25x')));
   if (await page.eval(`${video}.paused`)) await page.eval(key(' '));
   await page.waitFor(`!${video}.paused`, 10_000);
   await page.waitFor(`${playButton}.title.startsWith('Pause')`, 3000);
@@ -717,6 +722,8 @@ test('solo: plays by itself, seeks, resumes, changes audio and falls back to HLS
   await page.waitFor(`${video}.readyState >= 1 && ${video}.buffered.length > 0`, 25_000);
   if (await page.eval(`${video}.paused`)) await page.eval(key(' ')); // it does not always start by itself
   await page.waitFor(`${video}.currentTime > 1`, 25_000);
+  // The element made for HLS after the error: the button says what it does.
+  await page.waitFor(`${playButton}.title.startsWith(${video}.paused ? 'Play' : 'Pause')`, 3000);
   await R.close(page);
 });
 
@@ -725,7 +732,7 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   const stored = async (id) => (await (await fetch(`${(await R.rig()).origin}/api/media?id=${id}`)).json()).watch_progress;
   const check = async (page, from) => {
     await sleep(21_000);
-    const all = (await saves(page)).slice(from).filter((x) => !x.beacon);
+    const all = (await saves(page)).slice(from).filter((x) => !x.final);
     assert.ok(all.length >= 4 && all.length <= 5, `${all.length} in 21 s`);
     for (const [i, x] of all.slice(1).entries()) {
       const gap = x.at - all[i].at;
@@ -768,7 +775,7 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   /** On a failure: the host's saves, what its element did, and what is stored, from `began` on (ms). */
   const why = async () => {
     const log = await p.host.eval(`(() => { const r = window.rig, ms = (at) => Math.round(at - ${began});
-      return ['saves: ' + r.progress.filter((x) => x.at >= ${began}).map((x) => (x.beacon ? 'beacon' : 'fetch') + '@' + ms(x.at) + '=' + x.currentTime.toFixed(2)).join(' '),
+      return ['saves: ' + r.progress.filter((x) => x.at >= ${began}).map((x) => (x.beacon ? 'beacon' : x.final ? 'final' : 'fetch') + '@' + ms(x.at) + '=' + x.currentTime.toFixed(2)).join(' '),
         'element: ' + r.events.filter((e) => e.at >= ${began} && ['pause', 'play', 'seeking'].includes(e.type)).map((e) => e.type + '@' + ms(e.at) + '=' + e.position.toFixed(2)).join(' '),
         'actions: ' + r.calls.filter((c) => c.at >= ${began}).map((c) => c.name + (c.inPress ? '(pressed)' : '') + '@' + ms(c.at)).join(' '),
         'now ' + ms(performance.timeOrigin + performance.now())].join('\\n'); })()`);
@@ -792,7 +799,7 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   }
   await p.host.waitFor(`${video}.paused`, 3000);
   await sleep(2500);
-  const pauses = (await saves(p.host)).slice(from).filter((x) => x.beacon);
+  const pauses = (await saves(p.host)).slice(from).filter((x) => x.final);
   const paused = await p.host.eval(`window.rig.events.filter((e) => e.type === 'pause' && e.at > ${pauses[0]?.at ?? 0} - 2000).length`);
   say(`${paused} pauses of the element, saved ${pauses.length} times, ${pauses.slice(1).map((x, i) => Math.round(x.at - pauses[i].at))} ms apart`);
   assert.ok(pauses.length >= 1 && pauses.length < paused, `${pauses.length} saves for ${paused} pauses`);
@@ -814,7 +821,7 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   await p.host.waitFor(`${video}.paused`, 3000);
   const at = await p.host.eval(`window.rig.events.filter((e) => e.type === 'pause').at(-1).at`);
   await sleep(1000);
-  const own = (await saves(p.host)).slice(n).filter((x) => x.beacon);
+  const own = (await saves(p.host)).slice(n).filter((x) => x.final);
   say(`a pause ${Math.round(at - ownSave.at)} ms after the player's own: saved ${own.map((x) => Math.round(x.at - at))} ms after it`);
   assert.ok(own.length && own[0].at - at < 300 && Math.abs(own[0].currentTime - await position(p.host)) < 0.5, JSON.stringify(own));
   await until(async () => Math.abs(await stored(await R.idOf(five)) - await position(p.host)) < 1.5, 2000);

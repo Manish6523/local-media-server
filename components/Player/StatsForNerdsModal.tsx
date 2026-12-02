@@ -3,13 +3,14 @@
 import { useEffect, useState, RefObject } from "react";
 import { Info, X, Activity } from "lucide-react";
 import type { PlayerState, StreamMode } from "./usePlayer";
+import type { PlayerTime } from "./playerTime";
 import { PLAYER_POPUP_GLASS_STYLE } from "./playerStyles";
 
 interface StatsProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   state: PlayerState;
-  /** Movie time now (s). */
-  currentTime(): number;
+  /** The player's time now (a stable function). */
+  time(): PlayerTime;
   filename: string;
   mediaId: string;
   streamMode: StreamMode;
@@ -21,7 +22,7 @@ interface StatsProps {
 export default function StatsForNerdsModal({
   videoRef,
   state,
-  currentTime,
+  time,
   filename,
   mediaId,
   streamMode,
@@ -60,14 +61,14 @@ export default function StatsForNerdsModal({
         bufferedAhead: parseFloat(ahead.toFixed(1)),
         playbackRate: v.playbackRate || 1,
         droppedFrames: quality?.droppedVideoFrames || 0,
-        position: currentTime(),
+        position: time().currentTime,
       });
     };
 
     update();
     const interval = setInterval(update, 500);
     return () => clearInterval(interval);
-  }, [videoRef, currentTime]);
+  }, [videoRef, time]);
 
   const activeAudio = state.audioTracks.find((t) => t.index === state.activeAudioTrack) || state.audioTracks[0];
 

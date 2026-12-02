@@ -17,7 +17,7 @@ export function pickLanAddress(interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]
   return found.find(isPrivate) ?? found.find((a) => !isLinkLocal(a)) ?? found[0] ?? null;
 }
 
-const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i;
+const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1|0\.0\.0\.0|\[::\]|::)$/i;
 
 /**
  * Where an invite points. A page opened on this computer's own name (localhost) gets the LAN address with the port the

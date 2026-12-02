@@ -371,3 +371,7 @@ export function loadBand({ procs = 8, low = 9, high = 15 } = {}) {
     },
   };
 }
+// RED STUB (temporary, not committed)
+export const nap = sleep;
+export async function trials() { throw new Error('no trials yet'); }
+export function ffmpegShim() { throw new Error('no shim yet'); }

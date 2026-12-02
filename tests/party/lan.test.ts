@@ -45,3 +45,9 @@ test('the invite origin: the LAN address with the port the page reached the serv
   assert.equal(inviteOrigin({ lan: null, port: '2886', page: 'http://[::1]:2886' }), null);
   assert.equal(inviteOrigin({ lan: null, port: '2886', page: 'http://media.home:2886' }), 'http://media.home:2886');
 });
+
+test('a page opened on 0.0.0.0 or [::] is like localhost: the LAN address', () => {
+  assert.equal(inviteOrigin({ lan: '192.168.1.97', port: '2886', page: 'http://0.0.0.0:2886' }), 'http://192.168.1.97:2886');
+  assert.equal(inviteOrigin({ lan: '192.168.1.97', port: '2886', page: 'http://[::]:2886' }), 'http://192.168.1.97:2886');
+  assert.equal(inviteOrigin({ lan: null, port: '2886', page: 'http://0.0.0.0:2886' }), null);
+});

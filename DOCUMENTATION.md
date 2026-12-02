@@ -411,7 +411,7 @@ Everything — Next's App Router, the API routes, the WebSocket server, the FFmp
 6. Listen on `process.env.PORT || 3000`.
 
 ### Watch party (`lib/party/server.ts`)
-Rooms live in memory (`lib/party/room.ts`, `seats.ts`, `gathering.ts`) and end when the server restarts. Every socket must say `auth: { protocol: 2 }` (`PROTOCOL` in `lib/party/protocol.ts`); any event from an older client is answered `{ ok: false, error: 'update' }`.
+Rooms live in memory (`lib/party/room.ts`, `seats.ts`, `gathering.ts`) and end when the server restarts. A `party:*` event on a socket that did not say `auth: { protocol: 2 }` (`PROTOCOL` in `lib/party/protocol.ts`) is answered `{ ok: false, error: 'update' }`. The old events `create-room`, `join-room`, `rejoin-room`, `get-room-info` and `list-rooms` (`OLD_EVENTS` in `server.ts`) are answered `{ success: false, error: 'Update the TV app' }` when they come with a callback; every other old event is ignored.
 
 | Client asks (with ack) | Effect |
 | --- | --- |

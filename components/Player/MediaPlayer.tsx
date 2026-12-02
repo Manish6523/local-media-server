@@ -32,6 +32,7 @@ import StreamModeMenu from "./StreamModeMenu";
 import StatsForNerdsModal from "./StatsForNerdsModal";
 import { PLAYER_POPUP_GLASS_STYLE, PLAYER_PILL_GLASS_STYLE } from "./playerStyles";
 import { usePlayerTime, type PlayerTime, type PlayerTimeStore } from "./playerTime";
+import { applySpeed } from "./elementState";
 import { DELAY_MAX, DELAY_MIN, DELAY_STEP } from "@/lib/party/protocol";
 
 // Format negative remaining time e.g. -38:15
@@ -208,8 +209,11 @@ function MediaPlayer({
     else router.back();
   }, [onLeaveParty, router]);
 
+  /** The chosen speed (solo): a new element (another audio track or stream mode) gets it too. */
+  const speedRef = useRef(1);
   const attachVideo = useCallback((el: HTMLVideoElement | null) => {
     videoRef.current = el;
+    if (el && !partyAdapter) applySpeed(el, speedRef.current);
     bindVideo(el);
     partyAdapter?.attach(el);
   }, [videoRef, bindVideo, partyAdapter]);
@@ -298,7 +302,8 @@ function MediaPlayer({
   // Playback speed
   const handleSpeedSelect = (s: number) => {
     if (videoRef.current) {
-      videoRef.current.playbackRate = s;
+      applySpeed(videoRef.current, s);
+      speedRef.current = s;
       setSpeed(s);
     }
     setShowSpeedMenu(false);
@@ -1398,7 +1403,7 @@ function MediaPlayer({
         <StatsForNerdsModal
           videoRef={videoRef}
           state={state}
-          currentTime={() => time.get().currentTime}
+          time={time.get}
           filename={filename}
           mediaId={mediaId}
           streamMode={streamMode}

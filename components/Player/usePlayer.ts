@@ -4,6 +4,8 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import Hls from "hls.js";
 import { PlayerTimeStore } from "./playerTime";
 import { ElementEvents } from "./elementEvents";
+import { FinalSaveGate } from "./finalSave";
+import { playingOnBind } from "./elementState";
 
 export interface SubtitleTrack {
   label: string;
@@ -108,10 +110,13 @@ export function usePlayer(
   });
   /** Where the last save said it was. */
   const savedAt = useRef<number | null>(null);
+  /** One final save per leave: hidden, pagehide and unmount come together. */
+  const [finalSaves] = useState(() => new FinalSaveGate());
   const saveProgress = useCallback((last: boolean) => {
     const { duration } = progressRef.current;
     const { currentTime } = time.get();
     if (currentTime < 5) return;
+    if (last && !finalSaves.pass(currentTime, Date.now())) return;
     savedAt.current = currentTime;
     const body = JSON.stringify({ id: parseInt(mediaId, 10), currentTime, duration });
     const put = (keepalive: boolean) => fetch("/api/watch-progress", { method: "PUT", headers: { "Content-Type": "application/json" }, body, keepalive });
@@ -125,7 +130,7 @@ export function usePlayer(
     } catch {
       navigator.sendBeacon?.("/api/watch-progress", body);
     }
-  }, [mediaId, time]);
+  }, [mediaId, time, finalSaves]);
   useEffect(() => {
     if (!savesProgress) return;
     const timer = setInterval(() => { if (progressRef.current.isPlaying) saveProgress(false); }, 5000);
@@ -283,6 +288,8 @@ export function usePlayer(
     const savedMuted = localStorage.getItem("vidlock_muted") === "true";
     v.volume = savedVolume;
     v.muted = savedMuted;
+    // A new element (an error that went to HLS, another audio track) may already play, or not: the button says what it does.
+    setState(playingOnBind(v));
 
     const applyPendingDirectSeek = () => {
       if (!live.current.needsTranscode && pendingDirectSeekTimeRef.current !== null) {

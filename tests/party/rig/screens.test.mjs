@@ -179,7 +179,12 @@ test('a dot for every member status; "Continue now", "Wait for everyone" and "Ma
   await click(host, button('Wait for everyone'));
   await host.waitFor(`window.rig.commands.some((c) => c.command.type === 'waitForAll')`, 3000);
   assert.equal(await guest.eval(`window.rig.commands.length`), 0);
-  await sleep(2500); // the next real push replaces the made-up list
+  // The made-up list goes: a real change (the guest's refresh: reconnecting, loading, in sync) makes the server push the real one.
+  await guest.goto(`watch/${code}`, `!!${video}`);
+  for (const x of [host, guest]) {
+    await x.waitFor(`!document.querySelector('[data-member="M1"]') && !!document.querySelector('[data-member="Guest"]') && !!document.querySelector('[data-member="Host"]')`, 15_000);
+  }
+  await inSync([host, guest], 20_000);
 
   // Continue now: a guest that loads slowly holds a seek; the host cuts the wait short.
   await guest.cdp('Network.enable');
