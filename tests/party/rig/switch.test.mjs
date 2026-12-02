@@ -375,7 +375,12 @@ test('the film of a party is direct only: AC3 says so and nobody waits; two audi
 });
 
 test('one that cannot play the file is not waited for', T(240_000), async () => {
-  const guest = await R.page({ init: `;(() => { const d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'error'); Object.defineProperty(HTMLMediaElement.prototype, 'error', { configurable: true, get() { return { code: 3 }; } }); })();` });
+  // A device that cannot decode the film: every load ends in error 3 (the adapter loads it once more before it gives up).
+  const guest = await R.page({ init: `;(() => {
+    Object.defineProperty(HTMLMediaElement.prototype, 'error', { configurable: true, get() { return this.__broken ? { code: 3 } : null; } });
+    document.addEventListener('loadedmetadata', (e) => { const v = e.target; v.__broken = true; setTimeout(() => v.dispatchEvent(new Event('error')), 0); }, true);
+    document.addEventListener('emptied', (e) => { e.target.__broken = false; }, true);
+  })();` });
   const p = await R.party(long, { guestPages: [guest] });
   await guest.waitFor(says("This device can't play this file yet"), 10_000);
   await p.host.waitFor(isPlaying, 5000);
