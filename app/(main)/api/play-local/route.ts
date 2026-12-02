@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getMediaById, getConfig } from "@/lib/db";
-import { exec } from "child_process";
+import { spawn } from "child_process";
 import fs from "fs";
 import os from "os";
+import { openWith, openWithDefault, startSeconds, type Launch } from "./launch";
 
 export async function POST(request: NextRequest) {
   try {
@@ -23,49 +24,26 @@ export async function POST(request: NextRequest) {
     }
 
     const platform = os.platform();
-    let command = "";
-    
-    // Helper to append start time arguments based on player type
-    const getStartTimeArg = (execPath: string, time: number) => {
-      if (time <= 0) return "";
-      const lower = execPath.toLowerCase();
-      if (lower.includes("vlc")) return ` --start-time=${time}`;
-      if (lower.includes("mpv")) return ` --start=${time}`;
-      if (lower.includes("mpc-hc")) return ` /start ${time * 1000}`;
-      return ""; // Unknown custom player, don't break it
-    };
+    const seconds = startSeconds(startTime);
+    let launch: Launch | null = null;
 
     if (player === "vlc") {
       let vlcPath = "vlc"; // Fallback to PATH (works on Linux and sometimes Mac/Win)
-      
       if (platform === "win32") {
-        const vlcPaths = [
-          `C:\\Program Files\\VideoLAN\\VLC\\vlc.exe`,
-          `C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe`
-        ];
-        for (const p of vlcPaths) {
+        for (const p of [`C:\\Program Files\\VideoLAN\\VLC\\vlc.exe`, `C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe`]) {
           if (fs.existsSync(p)) {
-            vlcPath = `"${p}"`;
+            vlcPath = p;
             break;
           }
         }
       } else if (platform === "darwin") {
         const macVlc = "/Applications/VLC.app/Contents/MacOS/VLC";
-        if (fs.existsSync(macVlc)) {
-          vlcPath = `"${macVlc}"`;
-        }
+        if (fs.existsSync(macVlc)) vlcPath = macVlc;
       }
-      
-      command = `${vlcPath} "${filepath}"${getStartTimeArg("vlc", startTime)}`;
+      launch = openWith(vlcPath, filepath, seconds);
     } else if (player === "default") {
       // Default player depending on OS (most OS default open commands don't support start times)
-      if (platform === "win32") {
-        command = `start "" "${filepath}"`;
-      } else if (platform === "darwin") {
-        command = `open "${filepath}"`;
-      } else {
-        command = `xdg-open "${filepath}"`;
-      }
+      launch = openWithDefault(platform, filepath);
     } else {
       // Check for custom player ID
       const customVideoPlayersStr = getConfig("custom_video_players");
@@ -73,26 +51,24 @@ export async function POST(request: NextRequest) {
         try {
           const players = JSON.parse(customVideoPlayersStr);
           const customPlayer = players.find((p: any) => p.id === player);
-          if (customPlayer && customPlayer.path) {
-            command = `"${customPlayer.path}" "${filepath}"${getStartTimeArg(customPlayer.path, startTime)}`;
+          if (customPlayer && typeof customPlayer.path === "string" && customPlayer.path) {
+            launch = openWith(customPlayer.path, filepath, seconds);
           }
         } catch (e) {
           console.error("[PlayLocal] Failed to parse custom players:", e);
         }
       }
-      
-      if (!command) {
+
+      if (!launch) {
         return NextResponse.json({ error: "Player configuration not found" }, { status: 404 });
       }
     }
 
-    exec(command, (error) => {
-      if (error) {
-        console.error("[PlayLocal] Failed to launch player:", error);
-      }
-    });
+    const child = spawn(launch.file, launch.args, { detached: true, stdio: "ignore", windowsHide: false });
+    child.on("error", (error) => console.error("[PlayLocal] Failed to launch player:", error));
+    child.unref();
 
-    return NextResponse.json({ success: true, command });
+    return NextResponse.json({ success: true });
   } catch (error: any) {
     console.error("[PlayLocal] Error:", error);
     return NextResponse.json({ error: error.message }, { status: 500 });

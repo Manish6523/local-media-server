@@ -1,16 +1,46 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
+/**
+ * Who sent a request. "same": no Origin, or a page from this server's own address. "tv": a packaged app opened
+ * from disk (Origin "null" or file://). "foreign": any other website.
+ */
+export function originAccess(origin: string | null, host: string | null): "same" | "tv" | "foreign" {
+  if (!origin) return "same";
+  if (origin === "null" || origin.startsWith("file://")) return "tv";
+  try {
+    return host !== null && new URL(origin).host === host ? "same" : "foreign";
+  } catch {
+    return "foreign";
+  }
+}
+
+/** What only pages of this server may do: start a program on this computer, or change which programs it starts. */
+const SAME_ONLY = /^\/api\/(play-local|admin|clear-db)(\/|$)/;
+
 export function proxy(request: NextRequest) {
   // --- CORS Logic for API routes ---
   if (request.nextUrl.pathname.startsWith("/api")) {
-    const origin = request.headers.get("origin") || "*";
+    const sent = request.headers.get("origin");
+    const access = originAccess(sent, request.headers.get("host"));
+    const isWrite = !["GET", "HEAD", "OPTIONS"].includes(request.method);
+    // Another website a person on the network opens may not change anything here, nor read it.
+    if (access === "foreign") {
+      if (isWrite || request.method === "OPTIONS") {
+        return NextResponse.json({ error: "Cross-site request refused" }, { status: 403 });
+      }
+      return NextResponse.next(); // no CORS headers: the browser keeps the answer from that site
+    }
+    if (access === "tv" && isWrite && SAME_ONLY.test(request.nextUrl.pathname)) {
+      return NextResponse.json({ error: "Not allowed from the TV app" }, { status: 403 });
+    }
     const corsHeaders = {
-      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Origin": sent || "*",
       "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With, Range",
       "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, X-HLS-Actual-Start",
       "Access-Control-Allow-Credentials": "true",
+      "Vary": "Origin",
     };
 
     if (request.method === "OPTIONS") {
