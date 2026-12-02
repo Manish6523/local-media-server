@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { execSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import { getMediaById } from "@/lib/db";
-import { FFPROBE } from "@/lib/ffmpeg";
+import { probe } from "@/lib/media/probe";
 
 export const dynamic = "force-dynamic";
 
@@ -67,18 +66,13 @@ export async function GET(request: NextRequest) {
     const subtitles: SubtitleTrack[] = [];
 
     // 1. Extract embedded subtitles via ffprobe
-    if (fs.existsSync(media.filepath)) {
+    if (media.available && media.source !== "online") {
       try {
-        const output = execSync(
-          `"${FFPROBE}" -v quiet -print_format json -show_streams -select_streams s "${media.filepath}"`,
-          { encoding: "utf-8", timeout: 15000 }
-        );
-        const result = JSON.parse(output);
-        const streams = result.streams || [];
+        const streams = (await probe(media.filepath)).subtitles;
 
-        streams.forEach((stream: any) => {
-          const lang = stream.tags?.language || "und";
-          const title = stream.tags?.title;
+        streams.forEach((stream) => {
+          const lang = stream.language || "und";
+          const title = stream.title;
           const langLabel = getLanguageLabel(lang);
           const label = title ? `${langLabel} (${title})` : langLabel;
           

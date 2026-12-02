@@ -8,7 +8,7 @@
   },
   "main": "electron/main.js",
   "scripts": {
-    "clean:party": "node -e \"const f=require('node:fs');try{for(const n of f.readdirSync('lib/party'))if(n.endsWith('.js'))f.rmSync('lib/party/'+n)}catch{}\"",
+    "clean:party": "node -e \"const f=require('node:fs');for(const d of ['lib/party','lib/media','lib/prepare'])try{for(const n of f.readdirSync(d))if(n.endsWith('.js'))f.rmSync(d+'/'+n)}catch{}\"",
     "predev": "npm run clean:party",
     "prebuild": "npm run clean:party",
     "prestart": "npm run clean:party",

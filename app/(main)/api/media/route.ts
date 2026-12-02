@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { execSync } from "child_process";
-import fs from "fs";
-import { getAllMedia, getMediaById, getMediaByType, searchMedia, getMediaStats, getConfig, getShowOfflineMedia, isFileAccessible } from "@/lib/db";
-import { FFPROBE } from "@/lib/ffmpeg";
+import { getAllMedia, getMediaById, getMediaByType, searchMedia, getMediaStats, getConfig, getShowOfflineMedia } from "@/lib/db";
+import { probe } from "@/lib/media/probe";
 
 export const dynamic = "force-dynamic";
 
@@ -46,16 +44,12 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: "Not found" }, { status: 404, headers: NO_CACHE_HEADERS });
       }
 
-      // Dynamically fetch exact duration via ffprobe for accurate seeking
+      // Exact duration via ffprobe (cached, off the event loop) for accurate seeking
       let exactDuration = media.runtime ? media.runtime * 60 : 0;
-      if (media.available && fs.existsSync(media.filepath)) {
+      if (media.available && media.source !== "online") {
         try {
-          const output = execSync(
-            `"${FFPROBE}" -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${media.filepath}"`,
-            { encoding: "utf-8", timeout: 5000 }
-          );
-          const parsed = parseFloat(output.trim());
-          if (!isNaN(parsed) && parsed > 0) exactDuration = parsed;
+          const { duration } = await probe(media.filepath);
+          if (duration > 0) exactDuration = duration;
         } catch (err) {
           console.error("[Media] ffprobe duration error:", err);
         }

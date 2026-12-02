@@ -83,11 +83,12 @@ app.prepare().then(async () => {
   });
 
   // Not before Next has loaded .env: these read it when loaded, and so must use the same folder as the pages.
-  const [{ getDb }, { FFPROBE }] = await Promise.all([import("./lib/db"), import("./lib/ffmpeg")]);
-  // One row: getMediaById reads the whole library and looks for every file, on the thread that keeps parties in time.
+  const [{ getDb }, { FFPROBE }, { probe }] = await Promise.all([import("./lib/db"), import("./lib/ffmpeg"), import("./lib/media/probe")]);
+  // One column: getMediaById also looks on disk (a sync stat) for whether the file is there, on the thread that keeps parties in time.
   const fileOf = (mediaId: number) => (getDb().sqliteDb
     .prepare("SELECT filepath FROM media_assets WHERE id = ?").get(mediaId) as { filepath: string } | undefined)?.filepath ?? null;
-  const durations = probedDurations({ ffprobe: FFPROBE, fileOf });
+  // The routes' probe cache (a globalThis singleton): a title opened in the library is not probed again for its party.
+  const durations = probedDurations({ ffprobe: FFPROBE, fileOf, seconds: async (file) => (await probe(file)).duration });
   const party = attachParty(io, { durationOf: durations.durationOf, mediaExists: (mediaId) => fileOf(mediaId) !== null });
   attachVoice(io, party);
   process.on("exit", durations.close);

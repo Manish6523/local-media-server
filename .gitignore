@@ -17,6 +17,8 @@
 /.next/
 /.rig/
 /lib/party/*.js
+/lib/media/*.js
+/lib/prepare/*.js
 /out/
 
 /meta/

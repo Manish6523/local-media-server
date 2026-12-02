@@ -1,118 +1,80 @@
 import { NextRequest, NextResponse } from "next/server";
-import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { getMediaById } from "@/lib/db";
-import { FFPROBE } from "@/lib/ffmpeg";
+import { codecString, probe } from "@/lib/media/probe";
 
 export const dynamic = "force-dynamic";
 
 interface MediaInfo {
   videoCodec: string;
   audioCodec: string;
+  /** "mp4", "webm", "matroska", ... as in `video/<container>`. */
   container: string;
   streamingTier: "direct" | "remux" | "transcode";
   needsRemux: boolean;
   needsTranscode: boolean;
+  /** RFC 6381 codec of the video, "" without video. */
+  video: string;
+  /** RFC 6381 codec of each audio track, in track order. */
+  audio: string[];
 }
 
 async function probeFile(filepath: string): Promise<MediaInfo> {
-  return new Promise((resolve, reject) => {
-    const args = [
-      "-v", "quiet",
-      "-print_format", "json",
-      "-show_streams",
-      filepath,
-    ];
+  const p = await probe(filepath);
 
-    const ffprobe = spawn(FFPROBE, args);
-    let stdout = "";
-    let stderr = "";
+  const videoCodec = (p.video?.codec || "unknown").toLowerCase();
+  const audioCodec = (p.audio[0]?.codec || "unknown").toLowerCase();
+  const ext = path.extname(filepath).toLowerCase().slice(1);
 
-    ffprobe.stdout.on("data", (d) => (stdout += d));
-    ffprobe.stderr.on("data", (d) => (stderr += d));
+  // ── Classification Logic ─────────────────────────────────
+  //
+  // Native browser codecs (no CPU needed):
+  //   H.264 (avc1) → all browsers
+  //   VP8/VP9      → all browsers
+  //   AV1          → Chrome 70+
+  //   HEVC/H.265   → Chrome 107+ on Linux (hardware)
+  //
+  // Remuxable (copy codec, ~2% CPU):
+  //   H.264 in MKV/AVI → just change container to MP4
+  //
+  // Must transcode (40%+ CPU):
+  //   MPEG4/XviD/DivX, WMV, old AVI codecs
 
-    ffprobe.on("close", (code) => {
-      if (code !== 0) {
-        reject(new Error(`ffprobe failed: ${stderr}`));
-        return;
-      }
+  const nativeCodecs = ["h264", "avc", "vp8", "vp9", "av1"];
+  const remuxableCodecs = ["h264", "avc"];
+  const nativeContainers = ["mp4", "m4v", "mov", "webm"];
+  const browserAudioCodecs = ["aac", "mp3", "opus", "vorbis", "flac"];
 
-      try {
-        const data = JSON.parse(stdout);
-        const streams = data.streams || [];
-        const videoStream = streams.find((s: any) => s.codec_type === "video");
-        const audioStream = streams.find((s: any) => s.codec_type === "audio");
+  const isNativeCodec = nativeCodecs.includes(videoCodec);
+  const isRemuxable = remuxableCodecs.includes(videoCodec);
+  const isNativeContainer = nativeContainers.includes(ext);
+  const isBrowserAudio = browserAudioCodecs.includes(audioCodec);
 
-        const videoCodec = (videoStream?.codec_name || "unknown").toLowerCase();
-        const audioCodec = (audioStream?.codec_name || "unknown").toLowerCase();
-        const ext = path.extname(filepath).toLowerCase().slice(1);
+  let streamingTier: "direct" | "remux" | "transcode";
 
-        // ── Classification Logic ─────────────────────────────────
-        //
-        // Native browser codecs (no CPU needed):
-        //   H.264 (avc1) → all browsers
-        //   VP8/VP9      → all browsers
-        //   AV1          → Chrome 70+
-        //   HEVC/H.265   → Chrome 107+ on Linux (hardware)
-        //
-        // Remuxable (copy codec, ~2% CPU):
-        //   H.264 in MKV/AVI → just change container to MP4
-        //
-        // Must transcode (40%+ CPU):
-        //   MPEG4/XviD/DivX, WMV, old AVI codecs
+  if (isNativeCodec && isNativeContainer && isBrowserAudio) {
+    // Direct Play: Video and audio are natively supported by browsers without server transcoding
+    streamingTier = "direct";
+  } else if (isRemuxable || isNativeCodec) {
+    // Direct Stream: Video is copied as-is (-c:v copy) — 0% CPU usage, original video quality, instant seeking.
+    // Audio is transcoded to stereo AAC.
+    streamingTier = "remux";
+  } else {
+    // Old/incompatible codec (MPEG4, XviD, WMV, etc) — must transcode
+    streamingTier = "transcode";
+  }
 
-        const nativeCodecs = ["h264", "avc", "vp8", "vp9", "av1"];
-        const remuxableCodecs = ["h264", "avc"];
-        const hevcCodecs = ["hevc", "h265"];
-        const nativeContainers = ["mp4", "m4v", "mov", "webm"];
-        const browserAudioCodecs = ["aac", "mp3", "opus", "vorbis", "flac"];
-
-        const isNativeCodec = nativeCodecs.includes(videoCodec);
-        const isHevc = hevcCodecs.includes(videoCodec);
-        const isRemuxable = remuxableCodecs.includes(videoCodec);
-        const isNativeContainer = nativeContainers.includes(ext);
-        const isBrowserAudio = browserAudioCodecs.includes(audioCodec);
-
-        let streamingTier: "direct" | "remux" | "transcode";
-
-        if (isNativeCodec && isNativeContainer && isBrowserAudio) {
-          // Direct Play: Video and audio are natively supported by browsers without server transcoding
-          streamingTier = "direct";
-        } else if (isRemuxable || isNativeCodec) {
-          // Direct Stream: Video is copied as-is (-c:v copy) — 0% CPU usage, original video quality, instant seeking.
-          // Audio is transcoded to stereo AAC.
-          streamingTier = "remux";
-        } else {
-          // Old/incompatible codec (MPEG4, XviD, WMV, etc) — must transcode
-          streamingTier = "transcode";
-        }
-
-        console.log(
-          `[MediaInfo] ${path.basename(filepath)}: video=${videoCodec} audio=${audioCodec} container=${ext} → tier=${streamingTier}`
-        );
-
-        resolve({
-          videoCodec,
-          audioCodec,
-          container: ext,
-          streamingTier,
-          needsRemux: streamingTier === "remux",
-          needsTranscode: streamingTier !== "direct",
-        });
-      } catch (err) {
-        reject(err);
-      }
-    });
-
-    // Timeout after 10 seconds
-    const timeout = setTimeout(() => {
-      ffprobe.kill();
-      reject(new Error("ffprobe timeout"));
-    }, 10000);
-
-    ffprobe.on("close", () => clearTimeout(timeout));
-  });
+  return {
+    videoCodec,
+    audioCodec,
+    container: p.container,
+    streamingTier,
+    needsRemux: streamingTier === "remux",
+    needsTranscode: streamingTier !== "direct",
+    video: codecString(p, 0).video,
+    audio: p.audio.map((_, i) => codecString(p, i).audio),
+  };
 }
 
 export async function GET(request: NextRequest) {
@@ -134,7 +96,7 @@ export async function GET(request: NextRequest) {
     }
 
     const filepath = media.filepath;
-    if (!fs.existsSync(filepath)) {
+    if (!(await fs.promises.access(filepath).then(() => true, () => false))) {
       return NextResponse.json({ error: "File not found on disk" }, { status: 404 });
     }
 
@@ -150,6 +112,8 @@ export async function GET(request: NextRequest) {
       streamingTier: "direct",
       needsRemux: false,
       needsTranscode: false,
+      video: "",
+      audio: [],
     });
   }
 }

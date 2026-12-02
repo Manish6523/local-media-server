@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { spawn, execSync, ChildProcess } from "child_process";
+import { spawn, ChildProcess } from "child_process";
 import fs from "fs";
 import path from "path";
 import os from "os";
 import { getMediaById } from "@/lib/db";
 import { getDetectedGPU, type GPUCapability } from "@/lib/gpu-detect";
-import { FFMPEG, FFPROBE } from "@/lib/ffmpeg";
+import { FFMPEG } from "@/lib/ffmpeg";
+import { keyframeBefore, probe } from "@/lib/media/probe";
 import { PATHS } from "@/lib/paths";
 
 export const dynamic = "force-dynamic";
@@ -25,91 +26,25 @@ interface ActiveTranscode {
 }
 
 const activeTranscodes = new Map<string, ActiveTranscode>();
-
-function findNearestKeyframeBefore(filepath: string, targetSec: number): number {
-  if (targetSec <= 0) return 0;
-  try {
-    const startWindow = Math.max(0, targetSec - 20);
-    const out = execSync(
-      `"${FFPROBE}" -v quiet -select_streams v:0 -read_intervals ${startWindow}%${targetSec + 0.25} -show_packets -show_entries packet=pts_time,flags -of csv=p=0 "${filepath}"`,
-      { timeout: 4000, encoding: "utf8" }
-    );
-    let bestPts = targetSec;
-    for (const line of out.split(/\r?\n/)) {
-      const [ptsStr, flags] = line.trim().split(",");
-      if (!ptsStr || !flags || !flags.includes("K")) continue;
-      const pts = parseFloat(ptsStr);
-      if (!isNaN(pts) && pts <= targetSec + 0.05) {
-        bestPts = pts;
-      }
-    }
-    return bestPts;
-  } catch {
-    return targetSec;
-  }
-}
- 
-// Cache ffprobe pixel format results per filepath to avoid re-probing
-const pixelFormatCache = new Map<string, boolean>();
-// Cache audio codec results per filepath+track to avoid re-probing
-const audioCodecCache = new Map<string, string>();
+/** Streams whose FFmpeg is being started (probing is async), so a second request waits instead of spawning another. */
+const startingTranscodes = new Set<string>();
 
 interface VideoStreamInfo {
   codec: string;
   is10bit: boolean;
 }
 
-const videoStreamCache = new Map<string, VideoStreamInfo>();
-
-function detectVideoInfo(filepath: string): VideoStreamInfo {
-  const cached = videoStreamCache.get(filepath);
-  if (cached !== undefined) return cached;
-
+/** The video codec and the codec of audio track `trackNum`, from the shared probe cache. */
+async function detectStreams(filepath: string, trackNum: number): Promise<{ videoInfo: VideoStreamInfo; audioCodec: string }> {
   try {
-    const probeResult = execSync(
-      `"${FFPROBE}" -v quiet -print_format json -show_streams "${filepath}"`,
-      { encoding: 'utf8', timeout: 10000 }
-    );
-    const streams = JSON.parse(probeResult).streams;
-    const videoStream = streams?.find((s: any) => s.codec_type === 'video');
-    const codec = (videoStream?.codec_name || 'unknown').toLowerCase();
-    const is10bit = videoStream?.pix_fmt?.includes('10le') ||
-                    videoStream?.pix_fmt?.includes('10be') ||
-                    videoStream?.profile?.toLowerCase()?.includes('10') || false;
-    const info: VideoStreamInfo = { codec, is10bit };
-    videoStreamCache.set(filepath, info);
-    return info;
+    const p = await probe(filepath);
+    return {
+      videoInfo: { codec: p.video?.codec ?? "unknown", is10bit: p.video?.is10bit ?? false },
+      audioCodec: p.audio[trackNum]?.codec ?? "unknown",
+    };
   } catch (err) {
-    console.error('[HLS] ffprobe video detection failed:', err);
-    const fallback: VideoStreamInfo = { codec: 'unknown', is10bit: false };
-    videoStreamCache.set(filepath, fallback);
-    return fallback;
-  }
-}
-
-function detect10bit(filepath: string): boolean {
-  return detectVideoInfo(filepath).is10bit;
-}
-
-function detectAudioCodec(filepath: string, trackNum: number): string {
-  const cacheKey = `${filepath}:${trackNum}`;
-  const cached = audioCodecCache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  try {
-    const probeResult = execSync(
-      `"${FFPROBE}" -v quiet -print_format json -show_streams -select_streams a "${filepath}"`,
-      { encoding: 'utf8', timeout: 10000 }
-    );
-    const audioStreams = JSON.parse(probeResult).streams;
-    const track = audioStreams?.[trackNum];
-    const codec = (track?.codec_name || 'unknown').toLowerCase();
-    audioCodecCache.set(cacheKey, codec);
-    return codec;
-  } catch (err) {
-    console.error('[HLS] ffprobe audio detection failed:', err);
-    audioCodecCache.set(cacheKey, 'unknown');
-    return 'unknown';
+    console.error('[HLS] ffprobe detection failed:', err);
+    return { videoInfo: { codec: "unknown", is10bit: false }, audioCodec: "unknown" };
   }
 }
 
@@ -260,40 +195,44 @@ export async function GET(
       // Retain other start positions for concurrent party members.
       // The existing lastAccessed idle cleanup retires unused encoders.
 
-      if (!active && !fs.existsSync(requestedFilePath)) {
-        const videoInfo = detectVideoInfo(media.filepath);
-        const audioCodec = detectAudioCodec(media.filepath, trackNum);
-        const gpu = getDetectedGPU();
-        const canCopyVideo = (videoInfo.codec === "h264" || videoInfo.codec === "avc") && !videoInfo.is10bit;
-        const actualStartSec = (canCopyVideo && startSec > 0)
-          ? findNearestKeyframeBefore(media.filepath, startSec)
-          : startSec;
-        console.log(`[HLS] Spawning ${canCopyVideo ? 'Direct Stream (-c:v copy passthrough)' : gpu.label}${videoInfo.is10bit ? ' (10-bit)' : ''}${audioCodec !== 'aac' ? ` (audio: ${audioCodec})` : ''} segmenter for ${streamKey} (actualStart=${actualStartSec.toFixed(3)}s) — ${path.basename(media.filepath)}`);
+      if (!active && !startingTranscodes.has(streamKey) && !fs.existsSync(requestedFilePath)) {
+        startingTranscodes.add(streamKey);
+        try {
+          const { videoInfo, audioCodec } = await detectStreams(media.filepath, trackNum);
+          const gpu = getDetectedGPU();
+          const canCopyVideo = (videoInfo.codec === "h264" || videoInfo.codec === "avc") && !videoInfo.is10bit;
+          const actualStartSec = (canCopyVideo && startSec > 0)
+            ? await keyframeBefore(media.filepath, startSec)
+            : startSec;
+          console.log(`[HLS] Spawning ${canCopyVideo ? 'Direct Stream (-c:v copy passthrough)' : gpu.label}${videoInfo.is10bit ? ' (10-bit)' : ''}${audioCodec !== 'aac' ? ` (audio: ${audioCodec})` : ''} segmenter for ${streamKey} (actualStart=${actualStartSec.toFixed(3)}s) — ${path.basename(media.filepath)}`);
         
-        // Build FFmpeg args dynamically based on detected GPU and video capability
-        const ffmpegArgs = buildHlsArgs(gpu, media.filepath, actualStartSec, trackNum, videoInfo, audioCodec, outDir, requestedFilePath);
-        console.log(`[HLS] Full command: ffmpeg ${ffmpegArgs.join(" ")}`);
+          // Build FFmpeg args dynamically based on detected GPU and video capability
+          const ffmpegArgs = buildHlsArgs(gpu, media.filepath, actualStartSec, trackNum, videoInfo, audioCodec, outDir, requestedFilePath);
+          console.log(`[HLS] Full command: ffmpeg ${ffmpegArgs.join(" ")}`);
 
-        const ffmpeg = spawn(FFMPEG, ffmpegArgs, { stdio: ["ignore", "pipe", "pipe"] });
+          const ffmpeg = spawn(FFMPEG, ffmpegArgs, { stdio: ["ignore", "pipe", "pipe"] });
         
-        ffmpeg.stderr.on("data", (data: Buffer) => {
-          const line = data.toString().trim();
-          if (line.includes("Error") || line.includes("error")) {
-            console.error(`[HLS/FFmpeg] ${line}`);
-          }
-        });
+          ffmpeg.stderr.on("data", (data: Buffer) => {
+            const line = data.toString().trim();
+            if (line.includes("Error") || line.includes("error")) {
+              console.error(`[HLS/FFmpeg] ${line}`);
+            }
+          });
 
-        ffmpeg.on("close", () => {
-          console.log(`[HLS] FFmpeg closed for ${streamKey}`);
-          activeTranscodes.delete(streamKey);
-        });
+          ffmpeg.on("close", () => {
+            console.log(`[HLS] FFmpeg closed for ${streamKey}`);
+            activeTranscodes.delete(streamKey);
+          });
 
-        activeTranscodes.set(streamKey, {
-          ffmpeg,
-          lastAccessed: Date.now(),
-          dir: outDir,
-          actualStartSec,
-        });
+          activeTranscodes.set(streamKey, {
+            ffmpeg,
+            lastAccessed: Date.now(),
+            dir: outDir,
+            actualStartSec,
+          });
+        } finally {
+          startingTranscodes.delete(streamKey);
+        }
 
         // Wait up to 10 seconds for the playlist to be created
         let attempts = 0;

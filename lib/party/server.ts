@@ -778,11 +778,14 @@ function wholeMonotonic(clock: () => number): () => number {
 
 // ---- measuring films
 
-/** Durations of titles as ffprobe measures them. `close` stops what is still being measured. */
-export function probedDurations(o: { ffprobe: string; fileOf(mediaId: number): string | null }): { durationOf(mediaId: number, room?: string): number; close(): void } {
+/**
+ * Durations of titles as ffprobe measures them. `close` stops what is still being measured. `seconds`, when given,
+ * measures instead of running `ffprobe` here (server.ts passes the shared probe cache).
+ */
+export function probedDurations(o: { ffprobe: string; fileOf(mediaId: number): string | null; seconds?(file: string): Promise<number> }): { durationOf(mediaId: number, room?: string): number; close(): void } {
   const running = new Set<ChildProcess>();
   let closed = false;
-  const probe = (file: string) => new Promise<number>((resolve, reject) => {
+  const probe = o.seconds ? (file: string) => (closed ? Promise.reject(new Error('closed')) : o.seconds!(file)) : (file: string) => new Promise<number>((resolve, reject) => {
     if (closed) throw new Error('closed');
     const args = ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', '-i', file];
     const child = execFile(o.ffprobe, args, { timeout: MEASURE_LIMIT, killSignal: 'SIGKILL', windowsHide: true }, (error, out) => {

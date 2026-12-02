@@ -197,10 +197,9 @@ function mapToFlatEntry(asset: any, movie: any, show: any, episode: any, progres
   };
 }
 
-function fetchAllWithRelations() {
+function selectWithRelations() {
   const { db } = getDb();
-  
-  const results = db.select({
+  return db.select({
     asset: schema.mediaAssets,
     movie: schema.movies,
     episode: schema.episodes,
@@ -211,10 +210,17 @@ function fetchAllWithRelations() {
   .leftJoin(schema.movies, eq(schema.mediaAssets.id, schema.movies.mediaAssetId))
   .leftJoin(schema.episodes, eq(schema.mediaAssets.id, schema.episodes.mediaAssetId))
   .leftJoin(schema.tvShows, eq(schema.episodes.showId, schema.tvShows.id))
-  .leftJoin(schema.playbackProgress, eq(schema.mediaAssets.id, schema.playbackProgress.mediaAssetId))
-  .all();
+  .leftJoin(schema.playbackProgress, eq(schema.mediaAssets.id, schema.playbackProgress.mediaAssetId));
+}
 
-  return results.map(r => mapToFlatEntry(r.asset, r.movie, r.show, r.episode, r.progress));
+function fetchAllWithRelations() {
+  return selectWithRelations().all().map(r => mapToFlatEntry(r.asset, r.movie, r.show, r.episode, r.progress));
+}
+
+/** One row by a unique column, in one statement: the whole library is not read, nor every file looked for. */
+function fetchOneWithRelations(where: ReturnType<typeof eq>): MediaEntry | undefined {
+  const r = selectWithRelations().where(where).limit(1).get();
+  return r ? mapToFlatEntry(r.asset, r.movie, r.show, r.episode, r.progress) : undefined;
 }
 
 export function getAllMedia(): MediaEntry[] {
@@ -227,13 +233,12 @@ export function getAllMedia(): MediaEntry[] {
 }
 
 export function getMediaById(id: number): MediaEntry | undefined {
-  const all = fetchAllWithRelations();
-  return all.find(m => m.id === id);
+  if (!Number.isFinite(id)) return undefined; // parseInt of a bad id; SQLite cannot be asked for NaN
+  return fetchOneWithRelations(eq(schema.mediaAssets.id, id));
 }
 
 export function getMediaByFilepath(filepath: string): MediaEntry | undefined {
-  const all = fetchAllWithRelations();
-  return all.find(m => m.filepath === filepath);
+  return fetchOneWithRelations(eq(schema.mediaAssets.filepath, filepath));
 }
 
 export function getMediaByType(type: "movie" | "show"): MediaEntry[] {

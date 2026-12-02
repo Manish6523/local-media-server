@@ -1,24 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { execSync } from "child_process";
 import fs from "fs";
 import { getMediaById } from "@/lib/db";
-import { FFPROBE } from "@/lib/ffmpeg";
+import { probe } from "@/lib/media/probe";
 
 export const dynamic = "force-dynamic";
-
-interface AudioStream {
-  index: number;
-  codec_name?: string;
-  tags?: {
-    language?: string;
-    title?: string;
-    handler_name?: string;
-  };
-}
-
-interface FFProbeResult {
-  streams?: AudioStream[];
-}
 
 const LANG_LABELS: Record<string, string> = {
   hin: "Hindi",
@@ -55,30 +40,22 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Media not found" }, { status: 404 });
     }
 
-    if (!fs.existsSync(media.filepath)) {
+    if (!(await fs.promises.access(media.filepath).then(() => true, () => false))) {
       return NextResponse.json({ error: "File not found" }, { status: 404 });
     }
 
     try {
-      // Run ffprobe to get audio streams
-      const output = execSync(
-        `"${FFPROBE}" -v quiet -print_format json -show_streams -select_streams a "${media.filepath}"`,
-        { encoding: "utf-8", timeout: 15000 }
-      );
+      const { audio } = await probe(media.filepath);
 
-      const result: FFProbeResult = JSON.parse(output);
-      const streams = result.streams || [];
-
-      const audioTracks = streams.map((stream, idx) => {
-        const language = stream.tags?.language || "und";
-        const title = stream.tags?.title || stream.tags?.handler_name;
-        const label = title || getLanguageLabel(language);
+      const audioTracks = audio.map((stream, idx) => {
+        const language = stream.language || "und";
+        const label = stream.title || getLanguageLabel(language);
 
         return {
           index: idx,
           label,
           language: language === "und" ? "und" : language.substring(0, 2),
-          codec: stream.codec_name || "unknown",
+          codec: stream.codec || "unknown",
         };
       });
 
