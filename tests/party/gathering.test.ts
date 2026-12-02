@@ -1659,3 +1659,159 @@ test('fuzz: rev, position, gather limits, one host, intent', () => {
   }
   assert.ok(gathers > 2000 && longStarts > 20 && stallWaits > 200, `${gathers} ${longStarts} ${stallWaits}`);
 });
+
+// ---- Task 12a: a wait holds only for whom it should
+
+/** Host, Guest and Observer started; Host and Guest play, Observer still loads, `how` it is. Seek at 2 s. */
+function seekSoonAfterStart(how: Partial<Report> | 'silent' | 'drop') {
+  const w = world();
+  const host = w.join('Host');
+  const guest = w.join('Guest');
+  const obs = w.join('Observer');
+  w.ready(host, guest);
+  w.report(obs, how === 'silent' || how === 'drop' ? unloaded : { ...unloaded, ...how });
+  w.room.start(host.id);
+  const from = w.now();
+  w.ready(host, guest);
+  if (how === 'drop') w.drop(obs);
+  const obsSays = how === 'silent' || how === 'drop' ? null : { ...unloaded, ...how };
+  if (state(w) === WAITING) { // the start wait itself waits for the silent loader, as it should
+    w.cmd(host, { type: 'continue' });
+  }
+  assert.equal(state(w), PLAYING);
+  w.live(2000, [[host, {}], [guest, {}], [obs, obsSays]]);
+  w.cmd(host, { type: 'seek', to: 100 });
+  assert.equal(state(w), WAITING);
+  return { w, host, guest, obs, from, obsSays };
+}
+
+test('12a: a seek soon after start is not held to the long limit by a loader that is hidden, blocked, gone or silent', () => {
+  for (const how of [{ hidden: true }, { blocked: true }, 'silent', 'drop'] as const) {
+    const { w, host, guest, obs, obsSays } = seekSoonAfterStart(how);
+    const name = JSON.stringify(how);
+    w.live(4750, [[host, {}], [guest, slow], [obs, obsSays]]);
+    assert.equal(state(w), WAITING, name);
+    w.advance(250);
+    assert.equal(state(w), PLAYING, `${name}: 5 s, not the rest of 15 s`);
+  }
+});
+
+test('12a: an active loader still holds the seek for the rest of its 15 s', () => {
+  const { w, host, guest, obs, from } = seekSoonAfterStart({});
+  while (w.now() < from + 14_500) { w.advance(250); w.ready(host); w.report(guest, slow); w.report(obs, unloaded); }
+  assert.equal(state(w), WAITING);
+  w.advance(from + 15_000 - w.now());
+  assert.equal(state(w), PLAYING);
+});
+
+test('12a: a loader that hides during the seek no longer holds it past 5 s; one that comes back does again', () => {
+  const a = seekSoonAfterStart({});
+  a.w.live(1000, [[a.host, {}], [a.guest, slow], [a.obs, unloaded]]);
+  a.w.live(3750, [[a.host, {}], [a.guest, slow], [a.obs, { ...unloaded, hidden: true }]]);
+  assert.equal(state(a.w), WAITING);
+  a.w.advance(250);
+  assert.equal(state(a.w), PLAYING);
+
+  const b = seekSoonAfterStart({ hidden: true });
+  b.w.live(1000, [[b.host, {}], [b.guest, slow], [b.obs, { ...unloaded, hidden: true }]]);
+  b.w.live(6000, [[b.host, {}], [b.guest, slow], [b.obs, unloaded]]);
+  assert.equal(state(b.w), WAITING, 'back while still expected: waited for up to its 15 s');
+});
+
+test('12a: once every active loader has loaded, the long limit is dropped: 5 s from the seek', () => {
+  const { w, host, guest, obs } = seekSoonAfterStart({});
+  const seekAt = w.now();
+  w.live(2000, [[host, {}], [guest, {}], [obs, unloaded]]);
+  w.live(2750, [[host, {}], [guest, {}], [obs, slow]]); // loaded at 2 s, but not ready
+  assert.equal(state(w), WAITING);
+  w.advance(seekAt + 5000 - w.now());
+  assert.equal(state(w), PLAYING);
+
+  const late = seekSoonAfterStart({});         // loaded after the 5 s: plays on at once
+  late.w.live(7000, [[late.host, {}], [late.guest, {}], [late.obs, unloaded]]);
+  assert.equal(state(late.w), WAITING);
+  late.w.report(late.obs, slow);
+  late.w.advance(250);
+  assert.equal(state(late.w), PLAYING);
+});
+
+test('12a: a stall wait caused by someone else does not mark a member still loading', () => {
+  const w = world();
+  const host = w.join('Host');
+  const guest = w.join('Guest');
+  const c = w.join('C');
+  w.ready(host, c);
+  w.room.start(host.id);
+  w.ready(host, c);
+  w.report(guest, unloaded);
+  w.cmd(host, { type: 'continue' });
+  assert.equal(state(w), PLAYING);
+  w.live(3000, [[host, {}], [c, {}], [guest, unloaded]]);
+  w.live(1000, [[host, {}], [c, stalled], [guest, unloaded]]);
+  assert.equal(state(w), WAITING);
+  assert.ok(waitedFor(w).includes(guest.id));
+  w.live(5000, [[host, {}], [c, stalled], [guest, unloaded]]);
+  assert.equal(state(w), PLAYING);
+  w.ready(host, guest);
+  assert.equal(status(w, c), 'catchingUp', 'the one that stalled is');
+  assert.equal(status(w, guest), 'insync', 'the loader is not');
+});
+
+test('12a: a stale report of A saying cannotPlay does not count after A to B to A', () => {
+  const { w, host, guest } = settled();
+  const old = w.latest().rev;
+  w.cmd(host, { type: 'media', mediaId: 9 });
+  w.cmd(host, { type: 'media', mediaId: 7 });
+  w.report(guest, { rev: old, cannotPlay: true });
+  assert.equal(status(w, guest), 'loading');
+  w.ready(host);
+  assert.deepEqual(waitedFor(w), [guest.id]);
+  w.report(guest, { rev: w.latest().rev, cannotPlay: true });
+  assert.equal(status(w, guest), 'cannotPlay', 'a report of now still does');
+});
+
+test('12a: a stall declined because the film ends first is judged again after a seek back', () => {
+  const { w, host, guest } = party({ duration: 100 });
+  w.cmd(host, { type: 'seek', to: 90 });
+  w.ready(host, guest);
+  const end = w.latest().at + 10_000;
+  while (w.now() < end - 1100 - 250) { w.advance(250); w.ready(host, guest); }
+  w.advance(end - 1100 - w.now());
+  w.report(guest, stalled);
+  w.advance(1000);
+  w.room.tick();
+  assert.equal(state(w), PLAYING, 'declined: the film ends first');
+  w.cmd(host, { type: 'seek', to: 50 });
+  assert.equal(state(w), WAITING);
+  w.ready(host);
+  w.report(guest, stalled);
+  w.cmd(host, { type: 'continue' });
+  assert.equal(state(w), PLAYING);
+  const rev = w.latest().rev;
+  w.live(3000, [[host, {}], [guest, stalled]]);
+  assert.equal(state(w), WAITING, 'a stall at the new place');
+  assert.equal(w.latest().rev, rev + 1);
+});
+
+test('12a: Play right after a duration learned while paused does not gather', () => {
+  const { w, host, guest } = party({ duration: 0 });
+  w.cmd(host, { type: 'pause' });
+  w.ready(host, guest);
+  w.durations.set(7, 5000);
+  w.advance(250);
+  assert.equal(w.latest().duration, 5000);
+  assert.equal(state(w), PAUSED);
+  w.cmd(host, { type: 'play' });
+  assert.equal(state(w), PLAYING, 'everyone was ready at that place');
+
+  const m = party({ duration: 0 });    // a duration that moves the place still gathers
+  m.w.cmd(m.host, { type: 'seek', to: 100 });
+  m.w.ready(m.host, m.guest);
+  m.w.cmd(m.host, { type: 'pause' });
+  m.w.ready(m.host, m.guest);
+  m.w.durations.set(7, 60);
+  m.w.advance(250);
+  assert.equal(m.w.latest().position, 60);
+  m.w.cmd(m.host, { type: 'play' });
+  assert.equal(state(m.w), WAITING);
+});

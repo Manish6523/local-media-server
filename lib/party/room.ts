@@ -48,6 +48,8 @@ export class PartyRoom {
   private readonly gathering = new Gathering();
   /** Of the last title change. */
   private titleRev = 1;
+  /** The first rev whose place the latest step still has: only a learned duration keeps it. */
+  private placeRev = 1;
   /** Everything up to here has been applied. */
   private settledAt: number;
 
@@ -298,7 +300,7 @@ export class PartyRoom {
     const from = this.settledAt;
     const change = this.gathering.nextChange(members, t, from);
     if (change !== null) marks.push({ at: change, run: () => this.gathering.release(change) });
-    const deadline = this.gathering.deadline();
+    const deadline = this.gathering.deadline(from, members, t);
     if (deadline !== null) {
       if (this.gathering.evaluate(from, members, t) === 'done') {
         marks.push({ at: from, run: () => this.resumePlay(from) });
@@ -377,8 +379,10 @@ export class PartyRoom {
     const duration = this.durationOf(t.mediaId);
     if (duration === 0 || duration === t.duration) return false; // a known duration is not forgotten
     const position = Math.min(t.position, duration);
+    const placeRev = position === t.position ? this.placeRev : t.rev + 1;
     this.gathering.adopt(t.rev + 1, position !== t.position); // a wait goes on
     this.publish({ ...t, rev: t.rev + 1, duration, position });
+    this.placeRev = placeRev;
     return true;
   }
 
@@ -442,7 +446,7 @@ export class PartyRoom {
   }
 
   private play(next: Timeline, now: number): void {
-    if (this.gathering.mustWaitToPlay(now, this.seats.all(), this.latest(), next.position)) this.go(next, now, 'play');
+    if (this.gathering.mustWaitToPlay(now, this.seats.all(), this.latest(), next.position, this.placeRev)) this.go(next, now, 'play');
     else this.publish(next);
   }
 
@@ -457,6 +461,8 @@ export class PartyRoom {
 
   /** Start, seek, media, stalls, and play that must wait: a room that wants to play first waits at the target. */
   private go(next: Timeline, now: number, kind: GatherKind): void {
+    // A declined stall was judged at the old place or moment (the film ending first, the budget): judge it again.
+    if (kind !== 'stall') for (const m of this.seats.all()) m.stallDeclined = false;
     if (!next.intent) {
       this.publish(next);
       return;
@@ -464,7 +470,7 @@ export class PartyRoom {
     const held: Timeline = { ...next, playing: false, gathering: true };
     const there = this.seats.connected().filter((m) => kind === 'start' || m.loaded || this.gathering.isExpected(m, now));
     this.gathering.begin(now, held.rev, kind, there.map((m) => m.id));
-    this.gathering.allowLoading(now, there);
+    this.gathering.allowLoading();
     if (this.gathering.evaluate(now, this.seats.all(), held) === 'waiting') {
       this.publish(held);
       return;
@@ -505,10 +511,11 @@ export class PartyRoom {
   }
 
   private take(m: Member, r: Report): void {
+    const ofThisTitle = num(r.rev) >= this.titleRev; // the same mediaId may be of before A to B to A
     m.report = {
       rev: num(r.rev), mediaId: num(r.mediaId), position: num(r.position), buffered: num(r.buffered),
-      stalled: r.stalled === true, loaded: r.loaded === true && num(r.rev) >= this.titleRev, hidden: r.hidden === true, blocked: r.blocked === true,
-      ended: r.ended === true, cannotPlay: r.cannotPlay === true,
+      stalled: r.stalled === true, loaded: r.loaded === true && ofThisTitle, hidden: r.hidden === true, blocked: r.blocked === true,
+      ended: r.ended === true, cannotPlay: r.cannotPlay === true && ofThisTitle,
       rtt: Number.isFinite(r.rtt) && r.rtt >= 0 ? r.rtt : m.report?.rtt ?? 0,
     };
     m.reportAt = m.heardAt;
@@ -545,6 +552,7 @@ export class PartyRoom {
     this.steps = this.steps.filter((s) => s.at < t.at);
     this.steps.push({ ...t });
     this.steps = this.currentSteps();
+    this.placeRev = t.rev;
     this.broadcast();
     this.emitMembers(); // a new title makes everyone loading
   }

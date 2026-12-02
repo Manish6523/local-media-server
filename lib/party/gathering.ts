@@ -19,6 +19,8 @@ interface Wait {
   present: Set<string>;
   /** A stall wait cut short by the budget marks nobody: there was no fair chance. */
   marks: boolean;
+  /** A seek or play that also lasts while present members still load, as long as they are active. */
+  forLoading: boolean;
 }
 
 /** What the room remembers about a weak member, also while it is away. */
@@ -64,7 +66,7 @@ export class Gathering {
     const limit = kind === 'start' ? LOAD_LIMIT : kind === 'stall' ? Math.min(GATHER_LIMIT, this.stallBudget(now)) : GATHER_LIMIT;
     this.wait = {
       kind, firstRev: rev, rev, from: now, deadline: now + limit, present: new Set(expected),
-      marks: kind !== 'stall' || limit >= GATHER_LIMIT,
+      marks: kind !== 'stall' || limit >= GATHER_LIMIT, forLoading: false,
     };
   }
 
@@ -92,15 +94,12 @@ export class Gathering {
     if (moved) this.wait.firstRev = rev;
   }
 
-  /** A seek or play while members still load leaves them the rest of their time. */
-  allowLoading(now: number, members: Member[]): void {
-    const { wait } = this;
-    if (!wait || wait.kind === 'stall') return;
-    for (const m of members) {
-      if (wait.present.has(m.id) && this.isExpected(m, now)) {
-        wait.deadline = Math.max(wait.deadline, this.expected.get(m.id) ?? 0);
-      }
-    }
+  /**
+   * A seek or play while members still load leaves them the rest of their time, while they are active and
+   * heard from. Once they have loaded it has its own limit again.
+   */
+  allowLoading(): void {
+    if (this.wait?.kind === 'seek' || this.wait?.kind === 'play') this.wait.forLoading = true;
   }
 
   cancel(now: number): void {
@@ -116,15 +115,20 @@ export class Gathering {
     return this.wait !== null && this.wait.present.has(m.id) && this.isActive(m, now, t) && !isReady(m, t, this.wait.firstRev, this.wait.rev);
   }
 
-  /** The limit has passed: whoever is still missing is not waited for any more. */
+  /** The limit has passed: whoever is still missing is not waited for any more. Loading counts only against a start. */
   expire(now: number, members: Member[], t: Timeline): void {
-    if (this.wait?.marks) for (const m of members) if (this.isWaitingFor(m, now, t)) this.mark(m.id, now);
+    const { wait } = this;
+    if (wait?.marks) {
+      for (const m of members) {
+        if (this.isWaitingFor(m, now, t) && (wait.kind === 'start' || !this.isExpected(m, now))) this.mark(m.id, now);
+      }
+    }
     this.cancel(now);
   }
 
-  /** Play from a pause waits only if somebody is not where it will play from. */
-  mustWaitToPlay(now: number, members: Member[], paused: Timeline, position: number): boolean {
-    return members.some((m) => this.isActive(m, now, paused) && !isReady(m, { ...paused, position }, paused.rev, paused.rev));
+  /** Play from a pause waits only if somebody is not where it will play from. Reports from `firstRev` on count. */
+  mustWaitToPlay(now: number, members: Member[], paused: Timeline, position: number, firstRev: number): boolean {
+    return members.some((m) => this.isActive(m, now, paused) && !isReady(m, { ...paused, position }, firstRev, paused.rev));
   }
 
   /** Someone whose readiness matters. Loading and silence are excused while expected. */
@@ -232,8 +236,19 @@ export class Gathering {
     for (const [, h] of this.histories) if (h.until <= now) h.until = -Infinity;
   }
 
-  deadline(): number | null {
-    return this.wait?.deadline ?? null;
+  /** The limit, as it stands at `now`. */
+  deadline(now: number, members: Member[], t: Timeline): number | null {
+    const { wait } = this;
+    if (!wait) return null;
+    let at = wait.deadline;
+    if (wait.forLoading) {
+      for (const m of members) {
+        if (wait.present.has(m.id) && this.isExpected(m, now) && this.isActive(m, now, t) && now < m.heardAt + SILENT_AFTER) {
+          at = Math.max(at, this.expected.get(m.id) ?? at);
+        }
+      }
+    }
+    return at;
   }
 
   /**
