@@ -108,6 +108,9 @@ export function rigUnder(after, clips, { series = [] } = {}) {
       await click(page, `[...${modal}.querySelectorAll('button')].find((b) => b.textContent.includes(${JSON.stringify(title)}))`);
       await fill(page, 'Enter your name...', name);
       await click(page, button('Create Room'));
+      // A title a host has watched before offers Resume / Start over instead (progress is shared): from the start, as before.
+      await page.waitFor(`!!${modal}.querySelector('input[readonly]') || !!${button('Start over')}`, 10_000);
+      if (await page.eval(`!!${button('Start over')}`)) await click(page, button('Start over'));
       await page.waitFor(`!!${modal}.querySelector('input[readonly]')`, 10_000);
       created.push(Date.now());
       return (await page.eval(`${modal}.querySelector('input[readonly]').value`)).split('/').pop();

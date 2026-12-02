@@ -116,9 +116,9 @@ test('the invite link is on the LAN address with the server port, never localhos
   // The machine itself can open it: it is the server.
   assert.equal((await fetch(link)).status, 200);
 
-  await R.start(host, code);
   const guest = await page({ origin: url.origin });
   await R.lobby(guest, code, 'Lan');
+  await R.start(host, code);
   await guest.waitFor(`${at(`/watch/${code}`)} && !!${video}`, 30_000);
   assert.equal(await guest.eval('window.isSecureContext'), false, 'a LAN address is not a secure context');
   assert.equal(await guest.eval('!!navigator.clipboard'), false);
