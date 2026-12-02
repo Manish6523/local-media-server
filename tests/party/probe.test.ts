@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FFMPEG } from '../../lib/ffmpeg';
-import { clearProbeCache, codecString, keyframeBefore, probe, setProbeExecFile, type ProbeResult } from '../../lib/media/probe';
+import { clearProbeCache, codecString, probe, setProbeExecFile, type ProbeResult } from '../../lib/media/probe';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vidlock-probe-'));
 // A name that looks like an option, as a file in the library may.
@@ -126,15 +126,6 @@ test('ffprobe runs with a 15 s limit and hidden on Windows', async () => {
   await probe(clip);
   assert.equal(seen.timeout, 15_000);
   assert.equal(seen.windowsHide, true);
-});
-
-test('keyframeBefore(7.3) is the keyframe at or before 7.3 s, within one GOP', async () => {
-  counted();
-  const k = await keyframeBefore(clip, 7.3);
-  assert.ok(k <= 7.3 && 7.3 - k < GOP, `keyframe ${k}`);
-  assert.ok(Math.abs(k - 6) < 0.05, `keyframe ${k}`);
-  assert.equal(await keyframeBefore(clip, 0), 0);
-  assert.equal(await keyframeBefore(path.join(dir, 'missing.mkv'), 4.5), 4.5, 'a failure gives the time asked for');
 });
 
 test('codecString: RFC 6381 strings for the clip', async () => {

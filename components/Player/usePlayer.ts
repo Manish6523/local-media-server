@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import Hls from "hls.js";
 import { PlayerTimeStore } from "./playerTime";
+import { fetchStreamStart, keepStreamAlive } from "./hlsClient";
 
 export interface SubtitleTrack {
   label: string;
@@ -171,9 +172,11 @@ export function usePlayer(
   // can kill old FFmpeg processes when the same viewer seeks
   const clientIdRef = useRef(Math.random().toString(36).slice(2, 8));
 
-  // Build video source URL
+  // Build video source URL. The route takes a plain number with at most 6 decimals as the start: a seek can give a
+  // float with more, so it is rounded to the millisecond.
+  const urlStart = Math.max(0, Math.round(transcodeStartTime * 1000) / 1000);
   const videoSrc = needsTranscode
-    ? `/api/hls/${mediaId}/${state.activeAudioTrack}/${transcodeStartTime}/playlist.m3u8?clientId=${clientIdRef.current}`
+    ? `/api/hls/${mediaId}/${state.activeAudioTrack}/${urlStart}/playlist.m3u8?clientId=${clientIdRef.current}`
     : `/api/stream?id=${mediaId}`;
 
   console.log('[Player] Stream mode:', streamMode, '| Video src:', videoSrc);
@@ -183,7 +186,12 @@ export function usePlayer(
   // seek bar, subtitles and the progress saved. Until the header is read, the position asked.
   const [hlsStart, setHlsStart] = useState<{ src: string; start: number } | null>(null);
   const streamStartKnown = !needsTranscode || hlsStart?.src === videoSrc;
-  const streamOffset = !needsTranscode ? 0 : hlsStart?.src === videoSrc ? hlsStart.start : transcodeStartTime;
+  const streamOffset = !needsTranscode ? 0 : hlsStart?.src === videoSrc ? hlsStart.start : urlStart;
+  const streamOffsetRef = useRef(streamOffset);
+  streamOffsetRef.current = streamOffset;
+  // A stream the server purged (a fragment 404) is made again: the movie time to resume at, and the effect's trigger.
+  const [streamGeneration, setStreamGeneration] = useState(0);
+  const resumeAtRef = useRef<number | null>(null);
 
   // hls.js integration
   useEffect(() => {
@@ -192,12 +200,16 @@ export function usePlayer(
 
     let hls: Hls | null = null;
     let cancelled = false;
+    let stopKeepAlive: (() => void) | null = null;
     const aborter = new AbortController();
-    const asked = transcodeStartTime;
+    const asked = urlStart;
+    // Where to be in the movie once attached: the position asked, or where a purged stream was left.
+    const target = resumeAtRef.current ?? asked;
+    resumeAtRef.current = null;
 
     const attach = (start: number) => {
       // Into the stream as far as it starts before the position asked.
-      const into = Math.max(0, asked - start);
+      const into = Math.max(0, target - start);
       if (Hls.isSupported()) {
         hls = new Hls({
           maxBufferLength: 30,
@@ -230,6 +242,16 @@ export function usePlayer(
           }
         });
         hls.on(Hls.Events.ERROR, (event, data) => {
+          // A fragment that is gone: the server purged the stream (10 min without access). It is made again, here.
+          if (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR && data.response?.code === 404) {
+            console.warn("[HLS] Stream purged by the server; making it again");
+            resumeAtRef.current = streamOffsetRef.current + video.currentTime;
+            wasPlayingBeforeSeekRef.current = !video.paused;
+            hls?.destroy();
+            hls = null;
+            setStreamGeneration((n) => n + 1);
+            return;
+          }
           if (data.fatal) {
             switch (data.type) {
               case Hls.ErrorTypes.NETWORK_ERROR:
@@ -251,28 +273,28 @@ export function usePlayer(
       }
     };
 
-    // The playlist is read first for its X-HLS-Actual-Start (this also starts the stream); hls.js then loads it again.
-    fetch(videoSrc, { signal: aborter.signal, cache: "no-store" })
-      .then(async (r) => {
-        const start = parseFloat(r.headers.get("X-HLS-Actual-Start") ?? "");
-        await r.body?.cancel().catch(() => {});
-        return r.ok && Number.isFinite(start) ? start : asked;
-      })
-      .catch(() => asked)
-      .then((start) => {
+    // The playlist is read first for its X-HLS-Actual-Start (this also starts the stream; a failed read or a start
+    // not measured yet is tried again); hls.js then loads it again.
+    fetchStreamStart(videoSrc, asked, { signal: aborter.signal }).then(({ start }) => {
+      if (cancelled) return;
+      setHlsStart({ src: videoSrc, start });
+      attach(start);
+      // While mounted, also when paused, the playlist is read once a minute so the server keeps the stream.
+      stopKeepAlive = keepStreamAlive(videoSrc, ({ start: measured }) => {
         if (cancelled) return;
-        setHlsStart({ src: videoSrc, start });
-        attach(start);
+        setHlsStart((prev) => (prev && prev.src === videoSrc && prev.start !== measured ? { src: videoSrc, start: measured } : prev));
       });
+    });
 
     return () => {
       cancelled = true;
       aborter.abort();
+      stopKeepAlive?.();
       if (hls) {
         hls.destroy();
       }
     };
-  }, [videoSrc, needsTranscode, transcodeStartTime]);
+  }, [videoSrc, needsTranscode, urlStart, streamGeneration]);
 
   const fetchSubtitles = useCallback(() => {
     fetch(`/api/subtitles?id=${mediaId}`)

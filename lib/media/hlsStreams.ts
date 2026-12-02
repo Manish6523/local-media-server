@@ -46,8 +46,12 @@ const reg: Registry = (globalThis.__vidlockHls ??= {
 export function setHlsClock(fn: (() => number) | null): void { reg.clock = fn; }
 const now = () => (reg.clock ? reg.clock() : Date.now());
 
-/** A request for any file of the stream. */
+/** A stream folder is a direct child of the cache, never anything else. */
+const isStreamDir = (dir: string, base: string) => path.dirname(path.resolve(dir)) === path.resolve(base);
+
+/** A request for any file of the stream. A folder that is not directly in the cache is never registered. */
 export function touchStream(key: string, dir: string): void {
+  if (!isStreamDir(dir, PATHS.hlsCache)) return;
   reg.access.set(key, { dir, at: now() });
 }
 
@@ -72,6 +76,8 @@ export function sweepHlsStreams(base: string = PATHS.hlsCache): string[] {
   } catch { /* no cache yet */ }
   const removed: string[] = [];
   for (const [key, { dir, at }] of reg.access) {
+    // Only folders directly in the cache are ever removed.
+    if (!isStreamDir(dir, base)) { reg.access.delete(key); continue; }
     if (t - at <= STREAM_IDLE_MS) continue;
     const ffmpeg = reg.running.get(key);
     if (ffmpeg) {
@@ -79,7 +85,13 @@ export function sweepHlsStreams(base: string = PATHS.hlsCache): string[] {
       try { ffmpeg.kill("SIGTERM"); } catch { /* already gone */ }
       reg.running.delete(key);
     }
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* removed next time */ }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      // Still in use (EBUSY on Windows): kept in the registry, so the next sweep tries again.
+      console.warn(`[HLS] Could not remove ${key} yet:`, (err as Error).message);
+      continue;
+    }
     reg.access.delete(key);
     reg.starts.delete(dir);
     removed.push(key);
@@ -111,9 +123,10 @@ export function readStreamStart(dir: string): number | null {
   return null;
 }
 
-function firstVideoPts(file: string): Promise<number> {
+/** The earliest pts over all streams of a segment (its format start_time): hls.js maps that to element time 0. */
+function firstPts(file: string): Promise<number> {
   return new Promise((resolve, reject) => {
-    execFile(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", "-i", file],
+    execFile(FFPROBE, ["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", "-i", file],
       { timeout: 4000, killSignal: "SIGKILL", windowsHide: true }, (err, out) => {
         const v = parseFloat(String(out));
         if (err || !Number.isFinite(v)) reject(err ?? new Error(`no start_time in ${file}`));
@@ -123,16 +136,18 @@ function firstVideoPts(file: string): Promise<number> {
 }
 
 /**
- * Where the stream in `dir` really starts, in movie time: the video start_time of its first segment (written with
- * -copyts, so in source timestamps, plus HLS_TS_OFFSET) minus that offset and the source's format start_time. Measured once, when the first segment is
- * complete, and kept in start.txt; null when it cannot be measured (it is tried again on the next request).
+ * Where the stream in `dir` really starts, in movie time: the earliest start_time over the streams of its first
+ * segment (written with -copyts, so in source timestamps, plus HLS_TS_OFFSET) minus that offset and the source's
+ * format start_time. Audio may start a frame before the video; hls.js maps whichever is first to element time 0.
+ * Measured once, when the first segment is complete, and kept in start.txt; null when it cannot be measured (it is
+ * tried again on the next request).
  */
 export function streamStart(dir: string, sourceStart: number): Promise<number | null> {
   const known = readStreamStart(dir);
   if (known !== null) return Promise.resolve(known);
   let pending = reg.measuring.get(dir);
   if (!pending) {
-    pending = firstVideoPts(path.join(dir, FIRST_SEGMENT)).then((pts) => {
+    pending = firstPts(path.join(dir, FIRST_SEGMENT)).then((pts) => {
       const start = Math.round((pts - HLS_TS_OFFSET - (Number.isFinite(sourceStart) ? sourceStart : 0)) * 1000) / 1000;
       const file = path.join(dir, START_FILE);
       fs.writeFileSync(`${file}.tmp`, String(start));

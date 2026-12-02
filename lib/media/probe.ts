@@ -59,7 +59,6 @@ export type ProbeExecFile = (
 ) => ChildProcess | unknown;
 
 const PROBE_TIMEOUT = 15_000;
-const KEYFRAME_TIMEOUT = 4_000;
 const KEPT = 2000;
 
 interface Entry { size: number; mtimeMs: number; result: Promise<ProbeResult> }
@@ -182,31 +181,6 @@ function parse(file: string, data: RawProbe): ProbeResult {
       title: tag(s, "title"),
     })),
   };
-}
-
-/**
- * The time of the last video keyframe at or before `t` (looked for in the 20 s before it), or `t` when none is found
- * or ffprobe fails. Source timestamps, as ffprobe gives them. A hint only: what FFmpeg really starts at is measured.
- */
-export async function keyframeBefore(file: string, t: number): Promise<number> {
-  if (t <= 0) return 0;
-  try {
-    const out = await run([
-      "-v", "quiet", "-select_streams", "v:0", "-read_intervals", `${Math.max(0, t - 20)}%${t + 0.25}`,
-      "-show_packets", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", "-i", file,
-    ], KEYFRAME_TIMEOUT);
-    let best = t;
-    let found = false;
-    for (const line of out.split(/\r?\n/)) {
-      const [ptsStr, flags] = line.trim().split(",");
-      if (!ptsStr || !flags || !flags.includes("K")) continue;
-      const pts = parseFloat(ptsStr);
-      if (!Number.isNaN(pts) && pts <= t + 0.05 && (!found || pts > best)) { best = pts; found = true; }
-    }
-    return found ? best : t;
-  } catch {
-    return t;
-  }
 }
 
 const hex2 = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).toUpperCase().padStart(2, "0");

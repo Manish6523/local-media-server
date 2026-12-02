@@ -9,6 +9,7 @@ import { FFMPEG } from "@/lib/ffmpeg";
 import { probe } from "@/lib/media/probe";
 import { HLS_TS_OFFSET, clearStreamRunning, isStreamRunning, readStreamStart, setStreamRunning, startHlsSweep, streamStart, touchStream } from "@/lib/media/hlsStreams";
 import { PATHS } from "@/lib/paths";
+import { isStreamRequest } from "./params";
 
 export const dynamic = "force-dynamic";
 const CACHE_BASE = PATHS.hlsCache;
@@ -76,7 +77,12 @@ function buildHlsArgs(
   // ── Input + seek ────────────────────────────────────────────────
   // -copyts keeps the source's timestamps, so where the stream really starts (a copied video starts at a keyframe
   // before the position asked, one GOP or more) can be read from its first segment: see streamStart.
-  args.push("-copyts", "-ss", startSec.toString(), "-i", filepath);
+  args.push("-copyts");
+  // A copied video starts at the keyframe before the position asked; an accurate seek would still cut the
+  // (transcoded) audio at the position asked, so a first segment ending at the next keyframe could hold no audio at
+  // all, and hls.js then never buffers audio. Without it, audio starts with the video.
+  if (canCopyVideo) args.push("-noaccurate_seek");
+  args.push("-ss", startSec.toString(), "-i", filepath);
   args.push("-map", "0:V:0", "-map", `0:a:${trackNum}`);
 
   if (canCopyVideo) {
@@ -144,13 +150,14 @@ export async function GET(
 ) {
   try {
     const { mediaId, audioTrack, start, file } = await params;
+    // Only plain numbers and the stream's own file names (Next decodes %2F): nothing here may name a path outside the
+    // stream's folder.
+    if (!isStreamRequest(mediaId, audioTrack, start, file)) {
+      return new NextResponse("Invalid parameters", { status: 400 });
+    }
     const mediaIdNum = parseInt(mediaId, 10);
     const trackNum = parseInt(audioTrack, 10);
     const startSec = parseFloat(start);
-
-    if (isNaN(mediaIdNum) || isNaN(trackNum) || isNaN(startSec) || !file) {
-      return new NextResponse("Invalid parameters", { status: 400 });
-    }
 
     const media = getMediaById(mediaIdNum);
     if (!media) {
@@ -161,12 +168,17 @@ export async function GET(
       return new NextResponse("File not available", { status: 404 });
     }
 
-    const streamKey = `${mediaId}_${audioTrack}_${startSec}`;
+    // The key is made from the parsed numbers, never the raw parameters.
+    const streamKey = `${mediaIdNum}_${trackNum}_${startSec}`;
     const outDir = path.join(CACHE_BASE, streamKey);
     const requestedFilePath = path.join(outDir, file);
+    if (path.dirname(path.resolve(outDir)) !== path.resolve(CACHE_BASE) || path.dirname(path.resolve(requestedFilePath)) !== path.resolve(outDir)) {
+      return new NextResponse("Invalid parameters", { status: 400 });
+    }
 
-    // Every request is an access: the stream's directory is removed 10 min after the last one.
-    touchStream(streamKey, outDir);
+    // Every request for a real stream is an access: its directory is removed 10 min after the last one. A playlist
+    // request makes the stream; a segment of a stream that does not exist registers nothing.
+    if (file === "playlist.m3u8" || fs.existsSync(outDir)) touchStream(streamKey, outDir);
     const active = isStreamRunning(streamKey);
 
     // If it's a request for the playlist, and it doesn't exist, start FFmpeg
@@ -300,9 +312,11 @@ export async function GET(
         "Content-Length": stat.size.toString(),
         "Cache-Control": file.endsWith(".m3u8") ? "no-cache, no-store" : "public, max-age=31536000",
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Expose-Headers": "X-HLS-Actual-Start",
-        // Not measurable (no first segment): the position asked, which an encoded stream starts at.
+        "Access-Control-Expose-Headers": "X-HLS-Actual-Start, X-HLS-Start-Measured",
+        // Not measurable (no first segment): the position asked, which an encoded stream starts at; the player asks
+        // again when X-HLS-Start-Measured is 0.
         "X-HLS-Actual-Start": String(actualStart ?? startSec),
+        "X-HLS-Start-Measured": actualStart === null ? "0" : "1",
       },
     });
   } catch (err) {

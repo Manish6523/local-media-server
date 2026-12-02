@@ -64,13 +64,19 @@ after(async () => {
   forgetDir(library);
 });
 
-/** The time the player shows, read from the played part of its scrubber (more exact than the m:ss text). */
+/**
+ * The time the player shows, read from the played part of its scrubber (more exact than the m:ss text). The volume
+ * bar's fill has the same classes and comes first, so the scrubber's is told apart by its glow.
+ */
 const SHOWN = `(() => {
-  const fill = document.querySelector('div.inset-y-0.left-0.bg-white');
+  const fill = document.querySelector('div.inset-y-0.left-0.bg-white[class*="shadow-[0_0_8px"]');
   return fill ? parseFloat(fill.style.width) : null;
 })()`;
 const video = "document.querySelector('video')";
-const isHls = `(() => { const v = ${video}; return !!v && !v.getAttribute('src') && v.src.startsWith('blob:'); })()`;
+// hls.js plays from a MediaSource blob URL (the src attribute is that URL too); direct play uses /api/stream?id=.
+const isHls = `(() => { const v = ${video}; return !!v && v.src.startsWith('blob:'); })()`;
+/** Audio decoded so far (Chrome's counter), to see that the HLS stream's audio plays. */
+const AUDIO_BYTES = `${video}.webkitAudioDecodedByteCount`;
 
 test('resumed at 21 s, the solo HLS player shows 21.0 s and its subtitles on time', { timeout: 600_000 }, async () => {
   rig = await startRigServer({ clips: [clip] });
@@ -98,11 +104,12 @@ test('resumed at 21 s, the solo HLS player shows 21.0 s and its subtitles on tim
   await page.waitFor(`${isHls} && ${video}.readyState >= 2 && ${video}.videoWidth > 0 && !${video}.seeking`, 60_000);
   await sleep(500);
 
-  // The server's own word for where the stream starts: a GOP before 21 s, as measured (spec 11.10).
+  // The server's own word for where the stream starts: a GOP before 21 s, as measured (spec 11.10). The copied video
+  // starts at the keyframe at 14; its audio, cut without accurate seek, may start a frame or two before.
   const playlist = await fetch(`${rig.origin}/api/hls/${id}/0/${RESUME}/playlist.m3u8`);
   await playlist.arrayBuffer();
   const start = parseFloat(playlist.headers.get('X-HLS-Actual-Start'));
-  assert.ok(Math.abs(start - 14) <= 0.02, `X-HLS-Actual-Start ${start}`);
+  assert.ok(start <= 14.02 && start > 13.8, `X-HLS-Actual-Start ${start}`);
 
   const shot = await page.eval(READ);
   const picture = shot.n / FPS;
@@ -131,5 +138,11 @@ test('resumed at 21 s, the solo HLS player shows 21.0 s and its subtitles on tim
   const worst = Math.max(...late.map(Math.abs));
   console.log(`[solo-hls] ${cues.length} cues, worst timing error ${worst.toFixed(3)} s`);
   assert.ok(worst <= 0.1, `subtitle cues off by up to ${worst.toFixed(3)} s`);
+
+  // The stream's audio is decoded: hls.js made an audio buffer, and playing a moment decodes audio.
+  const audioBefore = await page.eval(AUDIO_BYTES);
+  await page.eval(`(${video}.muted = true, ${video}.play().then(() => true))`);
+  await until(async () => (await page.eval(AUDIO_BYTES)) > audioBefore, 15_000);
+  await page.eval(`${video}.pause()`);
   assert.deepEqual(page.errors, []);
 });
