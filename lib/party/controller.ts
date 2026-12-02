@@ -517,7 +517,8 @@ export class SyncController {
       if (!this.seek && Math.abs(this.offBy(target)) <= PLACE_PLAYING) return false;
     } else if (adapter.stalled() && !adapter.isBuffered(this.aim(target))) return false;
     this.setRate(1);
-    const isKnown = !adapter.canChangeRate && this.coldAt === null && this.seekCost.count() >= KNOWN_SEEKS;
+    // A film that plays is not cold any more, so a drift jump only ever knows warm costs.
+    const isKnown = !adapter.canChangeRate && this.seekCost.count() >= KNOWN_SEEKS;
     if (!(isStuck || isKnown ? this.seekTo(target) : this.placeAhead(target))) return false;
     if (isStuck) this.drifting.escaped(now);
     else this.drifting.jumped(now);
