@@ -142,7 +142,7 @@ function MediaPlayer({
     videoSrc,
     needsTranscode,
     transcodeStartTime,
-    bindVideoEvents,
+    bindVideo,
     resetControlsTimer,
     togglePlay,
     seek,
@@ -210,8 +210,9 @@ function MediaPlayer({
 
   const attachVideo = useCallback((el: HTMLVideoElement | null) => {
     videoRef.current = el;
+    bindVideo(el);
     partyAdapter?.attach(el);
-  }, [videoRef, partyAdapter]);
+  }, [videoRef, bindVideo, partyAdapter]);
 
   // Popovers state
   const [showStats, setShowStats] = useState(false);
@@ -266,12 +267,6 @@ function MediaPlayer({
 
   const lastClickTime = useRef(0);
   const lastClickSide = useRef<"left" | "right" | null>(null);
-
-  // Bind video events
-  useEffect(() => {
-    const cleanup = bindVideoEvents();
-    return cleanup;
-  }, [bindVideoEvents]);
 
   // Close menus on outside click
   useEffect(() => {

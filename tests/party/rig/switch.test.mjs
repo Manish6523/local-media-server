@@ -698,6 +698,19 @@ test('solo: plays by itself, seeks, resumes, changes audio and falls back to HLS
   await page.eval(`(() => { const menu = [...document.querySelectorAll('button')].filter((b) => /Unknown|Handler|und|aac/i.test(b.textContent)); menu[1].click(); })()`);
   await page.waitFor(`performance.getEntriesByType('resource').some((e) => e.name.includes('/api/hls/'))`, 10_000);
   await page.waitFor(`${video}.readyState >= 2 && ${video}.currentTime > 0.5`, 20_000);
+  // The new element (another key) has the player's listeners: the button follows it, the clock moves, the 5 s save runs.
+  if (await page.eval(`${video}.paused`)) await page.eval(key(' '));
+  await page.waitFor(`!${video}.paused`, 10_000);
+  await page.waitFor(`${playButton}.title.startsWith('Pause')`, 3000);
+  const clock = `document.querySelector('.tabular-nums').textContent`;
+  const shown = await page.eval(clock);
+  await page.waitFor(`${clock} !== ${JSON.stringify(shown)}`, 5000);
+  await page.eval(key(' '));
+  await page.waitFor(`${video}.paused && ${playButton}.title.startsWith('Play')`, 5000);
+  await page.eval(key(' '));
+  await page.waitFor(`!${video}.paused && ${playButton}.title.startsWith('Pause')`, 5000);
+  const saves = await page.eval('window.rig.progress.length');
+  await page.waitFor(`window.rig.progress.length > ${saves} && window.rig.progress.at(-1).currentTime > 5`, 15_000);
 
   await page.goto(`player/${await R.idOf(flv)}`, `!!${video}`);
   await page.waitFor(says('Switched to HLS'), 10_000);

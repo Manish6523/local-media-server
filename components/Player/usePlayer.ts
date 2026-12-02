@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import Hls from "hls.js";
 import { PlayerTimeStore } from "./playerTime";
+import { ElementEvents } from "./elementEvents";
 
 export interface SubtitleTrack {
   label: string;
@@ -269,10 +270,14 @@ export function usePlayer(
   const wasPlayingBeforeSeekRef = useRef(false);
 
   // ---- Video event bindings ----
-  const bindVideoEvents = useCallback(() => {
-    const v = videoRef.current;
-    if (!v) return;
-
+  /** What the handlers read when an event comes; they are bound once per element, so they cannot close over it. */
+  const live = useRef({ needsTranscode, transcodeStartTime, streamMode, exactDuration, isParty });
+  useEffect(() => {
+    live.current = { needsTranscode, transcodeStartTime, streamMode, exactDuration, isParty };
+  });
+  // On the element itself, moved when the element is replaced (its key has the audio track and stream mode): a dependency
+  // set would leave them on a detached element. Not bound anew with every time update either: an event between is lost.
+  const [videoEvents] = useState(() => new ElementEvents<HTMLVideoElement>((v) => {
     // Apply saved volume preferences to the video element
     const savedVolume = parseFloat(localStorage.getItem("vidlock_volume") || "1");
     const savedMuted = localStorage.getItem("vidlock_muted") === "true";
@@ -280,7 +285,7 @@ export function usePlayer(
     v.muted = savedMuted;
 
     const applyPendingDirectSeek = () => {
-      if (!needsTranscode && pendingDirectSeekTimeRef.current !== null) {
+      if (!live.current.needsTranscode && pendingDirectSeekTimeRef.current !== null) {
         const target = pendingDirectSeekTimeRef.current;
         if (v.duration && isFinite(v.duration)) {
           try {
@@ -303,12 +308,13 @@ export function usePlayer(
     const onTimeUpdate = () => {
       // If we are transcoding, we add the transcodeStartTime to the native currentTime
       // so the progress bar represents the global time in the movie
+      const { needsTranscode, transcodeStartTime } = live.current;
       time.set({ currentTime: needsTranscode ? transcodeStartTime + v.currentTime : v.currentTime });
     };
     const onDurationChange = () => {
       applyPendingDirectSeek();
       // Only override duration if we don't have an exact one from the server
-      if (!exactDuration && v.duration && isFinite(v.duration)) {
+      if (!live.current.exactDuration && v.duration && isFinite(v.duration)) {
         setState((s) => (s.duration === v.duration ? s : { ...s, duration: v.duration }));
       }
     };
@@ -320,6 +326,7 @@ export function usePlayer(
     const onProgress = () => {
       if (v.buffered.length > 0) {
         const end = v.buffered.end(v.buffered.length - 1);
+        const { needsTranscode, transcodeStartTime } = live.current;
         time.set({ bufferedEnd: needsTranscode ? transcodeStartTime + end : end });
       }
     };
@@ -327,7 +334,7 @@ export function usePlayer(
       setState((s) => (s.volume === v.volume && s.isMuted === v.muted ? s : { ...s, volume: v.volume, isMuted: v.muted }));
     };
     const onError = () => {
-      if (streamMode === "direct" && !isParty) {
+      if (live.current.streamMode === "direct" && !live.current.isParty) {
         console.warn("[Player] Direct playback error on video element:", v.error);
         showStreamToastMessage("Direct playback unsupported. Switched to HLS transcode.");
         const currentPos = isFinite(v.currentTime) && v.currentTime > 0
@@ -342,37 +349,25 @@ export function usePlayer(
       }
     };
 
-    v.addEventListener("play", onPlay);
-    v.addEventListener("pause", onPause);
-    v.addEventListener("timeupdate", onTimeUpdate);
-    v.addEventListener("durationchange", onDurationChange);
-    v.addEventListener("loadedmetadata", onDurationChange);
-    v.addEventListener("waiting", onWaiting);
-    v.addEventListener("canplay", onCanPlay);
-    v.addEventListener("canplaythrough", onCanPlay);
-    v.addEventListener("playing", onCanPlay);
-    v.addEventListener("seeked", onCanPlay);
-    v.addEventListener("progress", onProgress);
-    v.addEventListener("volumechange", onVolumeChange);
-    v.addEventListener("error", onError);
-
-    return () => {
-      v.removeEventListener("play", onPlay);
-      v.removeEventListener("pause", onPause);
-      v.removeEventListener("timeupdate", onTimeUpdate);
-      v.removeEventListener("durationchange", onDurationChange);
-      v.removeEventListener("loadedmetadata", onDurationChange);
-      v.removeEventListener("waiting", onWaiting);
-      v.removeEventListener("canplay", onCanPlay);
-      v.removeEventListener("canplaythrough", onCanPlay);
-      v.removeEventListener("playing", onCanPlay);
-      v.removeEventListener("seeked", onCanPlay);
-      v.removeEventListener("progress", onProgress);
-      v.removeEventListener("volumechange", onVolumeChange);
-      v.removeEventListener("error", onError);
+    return {
+      play: onPlay,
+      pause: onPause,
+      timeupdate: onTimeUpdate,
+      durationchange: onDurationChange,
+      loadedmetadata: onDurationChange,
+      waiting: onWaiting,
+      canplay: onCanPlay,
+      canplaythrough: onCanPlay,
+      playing: onCanPlay,
+      seeked: onCanPlay,
+      progress: onProgress,
+      volumechange: onVolumeChange,
+      error: onError,
     };
-  // Not bound anew with every time update: an event that falls between is lost (seen: a pause never seen, under load).
-  }, [exactDuration, isParty, needsTranscode, streamMode, transcodeStartTime, showStreamToastMessage, time]);
+  }));
+  useEffect(() => () => videoEvents.dispose(), [videoEvents]);
+  /** The element the player shows now, or null: give it from the video's ref. */
+  const bindVideo = useCallback((el: HTMLVideoElement | null) => videoEvents.bind(el), [videoEvents]);
 
   // ---- Controls auto-hide ----
   const resetControlsTimer = useCallback(() => {
@@ -643,7 +638,7 @@ export function usePlayer(
     videoSrc,
     needsTranscode,
     transcodeStartTime,
-    bindVideoEvents,
+    bindVideo,
     resetControlsTimer,
     togglePlay,
     seek,
