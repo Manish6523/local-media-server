@@ -12,6 +12,9 @@ export interface WatchPartyMode {
   playing: boolean;
   onCommand(c: Command): void;
   onLeave(): void;
+  /** This device's delay setting (ms), and how to change it. */
+  delayMs?: number;
+  onDelay?(ms: number): void;
   memberCount?: number;
   unreadCount?: number;
   isChatOpen?: boolean;

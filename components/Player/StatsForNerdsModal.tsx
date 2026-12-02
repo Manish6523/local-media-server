@@ -8,6 +8,8 @@ import { PLAYER_POPUP_GLASS_STYLE } from "./playerStyles";
 interface StatsProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   state: PlayerState;
+  /** Movie time now (s). */
+  currentTime(): number;
   filename: string;
   mediaId: string;
   streamMode: StreamMode;
@@ -19,6 +21,7 @@ interface StatsProps {
 export default function StatsForNerdsModal({
   videoRef,
   state,
+  currentTime,
   filename,
   mediaId,
   streamMode,
@@ -32,6 +35,7 @@ export default function StatsForNerdsModal({
     bufferedAhead: 0,
     playbackRate: 1,
     droppedFrames: 0,
+    position: 0,
   });
 
   useEffect(() => {
@@ -56,13 +60,14 @@ export default function StatsForNerdsModal({
         bufferedAhead: parseFloat(ahead.toFixed(1)),
         playbackRate: v.playbackRate || 1,
         droppedFrames: quality?.droppedVideoFrames || 0,
+        position: currentTime(),
       });
     };
 
     update();
     const interval = setInterval(update, 500);
     return () => clearInterval(interval);
-  }, [videoRef]);
+  }, [videoRef, currentTime]);
 
   const activeAudio = state.audioTracks.find((t) => t.index === state.activeAudioTrack) || state.audioTracks[0];
 
@@ -151,7 +156,7 @@ export default function StatsForNerdsModal({
           <div className="flex justify-between py-1.5 border-b border-white/5">
             <span className="text-white/50">Position / Duration</span>
             <span className="text-white/90 tabular-nums font-mono">
-              {formatTime(state.currentTime)} / {formatTime(state.duration)}
+              {formatTime(stats.position)} / {formatTime(state.duration)}
             </span>
           </div>
 

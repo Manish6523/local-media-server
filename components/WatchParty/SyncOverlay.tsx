@@ -3,9 +3,11 @@
 interface SyncOverlayProps {
   visible: boolean;
   waitingMembers?: string[];
+  /** The host's way to stop waiting. */
+  onContinue?: () => void;
 }
 
-export default function SyncOverlay({ visible, waitingMembers }: SyncOverlayProps) {
+export default function SyncOverlay({ visible, waitingMembers, onContinue }: SyncOverlayProps) {
   if (!visible) return null;
 
   const isWaitingForOthers = waitingMembers && waitingMembers.length > 0;
@@ -34,6 +36,18 @@ export default function SyncOverlay({ visible, waitingMembers }: SyncOverlayProp
               </span>
             ))}
           </div>
+        )}
+
+        {onContinue && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onContinue();
+            }}
+            className="pointer-events-auto mt-1 bg-white hover:bg-white/90 text-black text-xs font-bold px-5 py-2 rounded-full transition-all"
+          >
+            Continue now
+          </button>
         )}
       </div>
     </div>

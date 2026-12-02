@@ -85,10 +85,11 @@ async function ensureBuild(env, force) {
 }
 
 /**
- * startRigServer({ clips }) -> { origin, lanOrigin, port, ids, log(), restart(), close(), cpuLag(), built }
- * `clips` are file paths; `ids` maps each file name to its media id. `force` rebuilds even if unchanged.
+ * startRigServer({ clips, series }) -> { origin, lanOrigin, port, ids, log(), restart(), close(), cpuLag(), built }
+ * `clips` are file paths; `ids` maps each file name to its media id. `series` (files among `clips`, in order) are seeded as
+ * episodes 1, 2, ... of season 1 of the show "Rig Series" instead of as films. `force` rebuilds even if unchanged.
  */
-export async function startRigServer({ clips = [], force = false } = {}) {
+export async function startRigServer({ clips = [], series = [], force = false } = {}) {
   const dir = trackDir(fs.mkdtempSync(path.join(os.tmpdir(), 'vidlock-rig-')));
   const data = path.join(dir, 'data');
   const tmp = path.join(dir, 'tmp');
@@ -105,9 +106,12 @@ export async function startRigServer({ clips = [], force = false } = {}) {
     const base = { source: 'local' as const, type: 'movie' as const, year: 2020, season: null, episode_start: null, episode_end: null,
       omdb_id: null, poster: null, backdrop: null, backdrop_url: null, overview: 'rig', rating: '7/10', genres: 'Drama',
       runtime: 1, available: 1, fetched_at: null, omdb_confirmed: 1 };
+    const series: string[] = ${JSON.stringify(series.map((c) => path.resolve(c)))};
     for (const file of ${JSON.stringify(clips.map((c) => path.resolve(c)))}) {
       const filename = file.split('/').pop()!;
-      upsertMedia({ ...base, filename, title: 'Rig ' + filename, filepath: file });
+      const episode = series.indexOf(file) + 1;
+      if (episode > 0) upsertMedia({ ...base, type: 'show', season: 1, episode_start: episode, episode_end: episode, filename, title: 'Rig Series', filepath: file });
+      else upsertMedia({ ...base, filename, title: 'Rig ' + filename, filepath: file });
     }
     console.log('IDS' + JSON.stringify(Object.fromEntries(getAllMedia().map((m) => [m.filename, m.id]))));
   `);

@@ -2,8 +2,10 @@
 
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { X, Copy, Check, Users, Loader2 } from "lucide-react";
+import { X, Users } from "lucide-react";
 import MembersList from "./MembersList";
+import InviteLink from "./InviteLink";
+import ResumeChoice from "./ResumeChoice";
 import { reasonOf, rememberName, useWatchParty } from "@/hooks/useWatchParty";
 import { getSession } from "@/lib/party/session";
 
@@ -25,7 +27,6 @@ export default function CreateRoomModal({
   const [roomCode, setRoomCode] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [starting, setStarting] = useState(false);
 
   const [mounted, setMounted] = useState(false);
@@ -54,15 +55,11 @@ export default function CreateRoomModal({
 
   if (!isOpen || !mounted) return null;
 
-  const shareLink = typeof window !== "undefined"
-    ? `${window.location.origin}/join/${roomCode}`
-    : "";
-
-  const handleCreate = async () => {
+  const handleCreate = async (startPosition: number) => {
     if (!name.trim() || creating) return;
     setCreating(true);
     setError(null);
-    const ack = await getSession().create(mediaId, name.trim(), 0);
+    const ack = await getSession().create(mediaId, name.trim(), startPosition);
     setCreating(false);
     if (!ack.ok) {
       if (ack.error !== "cancelled") setError(reasonOf(ack.error));
@@ -76,14 +73,6 @@ export default function CreateRoomModal({
   const handleStart = () => {
     setStarting(true);
     getSession().start();
-  };
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(shareLink);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch { /* not on every address */ }
   };
 
   const shown = here ? members : [];
@@ -116,19 +105,20 @@ export default function CreateRoomModal({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value.slice(0, 20))}
-                onKeyDown={(e) => e.key === "Enter" && handleCreate()}
                 placeholder="Your name"
                 autoFocus
                 className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-3 text-white text-sm focus:outline-none focus:border-white/30 transition-colors"
               />
               {error && <p className="text-[#E50914] text-xs">{error}</p>}
-              <button
-                onClick={handleCreate}
-                disabled={!name.trim() || creating}
-                className="w-full bg-[#E50914] hover:bg-[#f6121d] disabled:opacity-50 text-white font-medium py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
-              >
-                {creating ? <><Loader2 className="w-4 h-4 animate-spin" /> Creating...</> : "Create Room"}
-              </button>
+              <ResumeChoice
+                mediaId={mediaId}
+                disabled={!name.trim()}
+                creating={creating}
+                onCreate={handleCreate}
+                createLabel="Create Room"
+                primary="w-full bg-[#E50914] hover:bg-[#f6121d] disabled:opacity-50 text-white font-medium py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
+                secondary="w-full bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white font-medium py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
+              />
             </>
           ) : (
             <>
@@ -149,21 +139,8 @@ export default function CreateRoomModal({
                 <p className="text-white text-4xl font-mono font-bold tracking-[0.3em] select-all">{roomCode}</p>
               </div>
 
-              {/* Share link */}
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={shareLink}
-                  readOnly
-                  className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2.5 text-white/70 text-xs font-mono truncate"
-                />
-                <button
-                  onClick={handleCopy}
-                  className="bg-white/10 hover:bg-white/20 border border-white/10 text-white px-3 py-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0"
-                >
-                  {copied ? <><Check className="w-3.5 h-3.5" /> Copied</> : <><Copy className="w-3.5 h-3.5" /> Copy</>}
-                </button>
-              </div>
+              {/* Share link: on the address others at home open, never localhost */}
+              <InviteLink code={roomCode} variant="plain" />
 
               {/* Members */}
               <div>

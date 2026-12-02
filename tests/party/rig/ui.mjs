@@ -56,10 +56,10 @@ export const video = "document.querySelector('video')";
 export const at = (p) => `location.pathname === ${JSON.stringify(p)}`;
 export const isPlaying = `(() => { const v = ${video}; return !!v && !v.paused && v.currentTime > 0.3; })()`;
 
-/** A server with these files, and everything opened on it, closed together. */
-export function rigUnder(after, clips) {
+/** A server with these files, and everything opened on it, closed together. `series`: see startRigServer. */
+export function rigUnder(after, clips, { series = [] } = {}) {
   let starting;
-  const rig = () => (starting ??= startRigServer({ clips }));
+  const rig = () => (starting ??= startRigServer({ clips, series }));
   const open = [];
   after(async () => {
     await Promise.all(open.map((x) => x.close().catch(() => {})));

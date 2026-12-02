@@ -2,6 +2,7 @@
 
 import { useState, useRef, useCallback, useEffect } from "react";
 import Hls from "hls.js";
+import { PlayerTimeStore } from "./playerTime";
 
 export interface SubtitleTrack {
   label: string;
@@ -20,12 +21,10 @@ export type StreamMode = "direct" | "hls";
 
 export interface PlayerState {
   isPlaying: boolean;
-  currentTime: number;
   duration: number;
   volume: number;
   isMuted: boolean;
   isBuffering: boolean;
-  bufferedEnd: number;
   isFullscreen: boolean;
   showControls: boolean;
   activeSubtitle: number | null;
@@ -54,16 +53,15 @@ export function usePlayer(
   const containerRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipAnimTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hasResumed = useRef(false);
+  /** Time and loaded range: not in the state, so that the player is not rendered anew several times a second. */
+  const [time] = useState(() => new PlayerTimeStore(initialWatchProgress));
 
   const [state, setState] = useState<PlayerState>({
     isPlaying: false,
-    currentTime: initialWatchProgress,
     duration: exactDuration || 0,
     volume: typeof window !== "undefined" ? parseFloat(localStorage.getItem("vidlock_volume") || "1") : 1,
     isMuted: typeof window !== "undefined" ? localStorage.getItem("vidlock_muted") === "true" : false,
     isBuffering: true,
-    bufferedEnd: 0,
     isFullscreen: false,
     showControls: true,
     activeSubtitle: null,
@@ -103,29 +101,42 @@ export function usePlayer(
   }, [showResumeToast]);
 
   // Progress: every 5 s while playing, and where it stops, be it a pause, another page or a closed tab
-  const progressRef = useRef({ currentTime: 0, duration: 1, isPlaying: false });
+  const progressRef = useRef({ duration: 1, isPlaying: false });
   useEffect(() => {
-    progressRef.current = { currentTime: state.currentTime, duration: state.duration || exactDuration || 1, isPlaying: state.isPlaying };
+    progressRef.current = { duration: state.duration || exactDuration || 1, isPlaying: state.isPlaying };
   });
   /** Where the last save said it was. */
   const savedAt = useRef<number | null>(null);
   const saveProgress = useCallback((last: boolean) => {
-    const { currentTime, duration } = progressRef.current;
+    const { duration } = progressRef.current;
+    const { currentTime } = time.get();
     if (currentTime < 5) return;
     savedAt.current = currentTime;
     const body = JSON.stringify({ id: parseInt(mediaId, 10), currentTime, duration });
-    // A page on its way out may not send a fetch at all; a beacon is meant for it.
-    if (last && navigator.sendBeacon?.("/api/watch-progress", body)) return;
-    fetch("/api/watch-progress", { method: "PUT", headers: { "Content-Type": "application/json" }, body }).catch(() => {});
-  }, [mediaId]);
+    const put = (keepalive: boolean) => fetch("/api/watch-progress", { method: "PUT", headers: { "Content-Type": "application/json" }, body, keepalive });
+    if (!last) {
+      put(false).catch(() => {});
+      return;
+    }
+    // A page on its way out may not send a plain fetch at all: one kept alive, and a beacon if even that cannot be sent.
+    try {
+      put(true).catch(() => { navigator.sendBeacon?.("/api/watch-progress", body); });
+    } catch {
+      navigator.sendBeacon?.("/api/watch-progress", body);
+    }
+  }, [mediaId, time]);
   useEffect(() => {
     if (!savesProgress) return;
     const timer = setInterval(() => { if (progressRef.current.isPlaying) saveProgress(false); }, 5000);
     const onHide = () => saveProgress(true);
+    // A typed address or a closed tab: the page may be gone before pagehide is of any use, so also when it is hidden.
+    const onVisibility = () => { if (document.visibilityState === "hidden") onHide(); };
     window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       clearInterval(timer);
       window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVisibility);
       onHide();
     };
   }, [savesProgress, saveProgress]);
@@ -138,14 +149,14 @@ export function usePlayer(
       const last = pauseSave.current;
       const save = () => { last.timer = null; last.at = Date.now(); saveProgress(true); };
       const wait = last.at + 2000 - Date.now();
-      const isElsewhere = savedAt.current === null || Math.abs(progressRef.current.currentTime - savedAt.current) > 1;
+      const isElsewhere = savedAt.current === null || Math.abs(time.get().currentTime - savedAt.current) > 1;
       if (wait <= 0 || isElsewhere) {
         if (last.timer !== null) clearTimeout(last.timer);
         save();
       } else last.timer ??= setTimeout(save, wait);
     }
     wasPlaying.current = state.isPlaying;
-  }, [savesProgress, saveProgress, state.isPlaying]);
+  }, [savesProgress, saveProgress, state.isPlaying, time]);
   useEffect(() => () => { // leaving saves anyway
     const last = pauseSave.current;
     if (last.timer !== null) clearTimeout(last.timer);
@@ -282,39 +293,38 @@ export function usePlayer(
       }
     };
 
-    const onPlay = () => setState((s) => ({ ...s, isPlaying: true }));
+    // Each changes the state only when it changes something: a new state renders the whole player.
+    const onPlay = () => setState((s) => (s.isPlaying ? s : { ...s, isPlaying: true }));
     const onPause = () => {
       if (!ignorePauseRef.current) {
-        setState((s) => ({ ...s, isPlaying: false }));
+        setState((s) => (s.isPlaying ? { ...s, isPlaying: false } : s));
       }
     };
     const onTimeUpdate = () => {
       // If we are transcoding, we add the transcodeStartTime to the native currentTime
       // so the progress bar represents the global time in the movie
-      const realTime = needsTranscode ? transcodeStartTime + v.currentTime : v.currentTime;
-      setState((s) => ({ ...s, currentTime: realTime }));
+      time.set({ currentTime: needsTranscode ? transcodeStartTime + v.currentTime : v.currentTime });
     };
     const onDurationChange = () => {
       applyPendingDirectSeek();
       // Only override duration if we don't have an exact one from the server
       if (!exactDuration && v.duration && isFinite(v.duration)) {
-        setState((s) => ({ ...s, duration: v.duration }));
+        setState((s) => (s.duration === v.duration ? s : { ...s, duration: v.duration }));
       }
     };
-    const onWaiting = () => setState((s) => ({ ...s, isBuffering: true }));
+    const onWaiting = () => setState((s) => (s.isBuffering ? s : { ...s, isBuffering: true }));
     const onCanPlay = () => {
       applyPendingDirectSeek();
-      setState((s) => ({ ...s, isBuffering: false }));
+      setState((s) => (s.isBuffering ? { ...s, isBuffering: false } : s));
     };
     const onProgress = () => {
       if (v.buffered.length > 0) {
         const end = v.buffered.end(v.buffered.length - 1);
-        const realEnd = needsTranscode ? transcodeStartTime + end : end;
-        setState((s) => ({ ...s, bufferedEnd: realEnd }));
+        time.set({ bufferedEnd: needsTranscode ? transcodeStartTime + end : end });
       }
     };
     const onVolumeChange = () => {
-      setState((s) => ({ ...s, volume: v.volume, isMuted: v.muted }));
+      setState((s) => (s.volume === v.volume && s.isMuted === v.muted ? s : { ...s, volume: v.volume, isMuted: v.muted }));
     };
     const onError = () => {
       if (streamMode === "direct" && !isParty) {
@@ -322,17 +332,13 @@ export function usePlayer(
         showStreamToastMessage("Direct playback unsupported. Switched to HLS transcode.");
         const currentPos = isFinite(v.currentTime) && v.currentTime > 0
           ? v.currentTime
-          : progressRef.current.currentTime;
+          : time.get().currentTime;
 
         pendingDirectSeekTimeRef.current = null;
         setTranscodeStartTime(Math.floor(currentPos));
         setStreamMode("hls");
-        setState((s) => ({
-          ...s,
-          currentTime: currentPos,
-          isBuffering: true,
-          bufferedEnd: currentPos,
-        }));
+        time.set({ currentTime: currentPos, bufferedEnd: currentPos });
+        setState((s) => ({ ...s, isBuffering: true }));
       }
     };
 
@@ -366,7 +372,7 @@ export function usePlayer(
       v.removeEventListener("error", onError);
     };
   // Not bound anew with every time update: an event that falls between is lost (seen: a pause never seen, under load).
-  }, [exactDuration, isParty, needsTranscode, streamMode, transcodeStartTime, showStreamToastMessage]);
+  }, [exactDuration, isParty, needsTranscode, streamMode, transcodeStartTime, showStreamToastMessage, time]);
 
   // ---- Controls auto-hide ----
   const resetControlsTimer = useCallback(() => {
@@ -389,10 +395,10 @@ export function usePlayer(
     v.paused ? v.play() : v.pause();
   }, []);
 
-  const seek = useCallback((time: number) => {
+  const seek = useCallback((to: number) => {
     const v = videoRef.current;
     if (!v) return;
-    const targetTime = Math.max(0, Math.min(time, state.duration || 0));
+    const targetTime = Math.max(0, Math.min(to, state.duration || 0));
     
     if (needsTranscode) {
       // In HLS, check if target is within our current buffered ranges.
@@ -421,7 +427,8 @@ export function usePlayer(
         wasPlayingBeforeSeekRef.current = wasPlaying;
         ignorePauseRef.current = true;
         setTranscodeStartTime(targetTime);
-        setState(s => ({ ...s, currentTime: targetTime, isBuffering: true, bufferedEnd: targetTime }));
+        time.set({ currentTime: targetTime, bufferedEnd: targetTime });
+        setState(s => ({ ...s, isBuffering: true }));
         
         let bufferTimeout: ReturnType<typeof setTimeout>;
         
@@ -463,29 +470,25 @@ export function usePlayer(
     } else {
       v.currentTime = targetTime;
     }
-  }, [needsTranscode, state.duration]);
+  }, [needsTranscode, state.duration, time]);
 
   const skipBack = useCallback(() => {
-    setState((s) => {
-      seek(s.currentTime - 10);
-      return { ...s, skipAnimation: "left" };
-    });
+    seek(time.get().currentTime - 10);
+    setState((s) => ({ ...s, skipAnimation: "left" }));
     if (skipAnimTimer.current) clearTimeout(skipAnimTimer.current);
     skipAnimTimer.current = setTimeout(() => {
       setState((s) => ({ ...s, skipAnimation: null }));
     }, 600);
-  }, [seek]);
+  }, [seek, time]);
 
   const skipForward = useCallback(() => {
-    setState((s) => {
-      seek(s.currentTime + 10);
-      return { ...s, skipAnimation: "right" };
-    });
+    seek(time.get().currentTime + 10);
+    setState((s) => ({ ...s, skipAnimation: "right" }));
     if (skipAnimTimer.current) clearTimeout(skipAnimTimer.current);
     skipAnimTimer.current = setTimeout(() => {
       setState((s) => ({ ...s, skipAnimation: null }));
     }, 600);
-  }, [seek]);
+  }, [seek, time]);
 
   const setVolume = useCallback((vol: number) => {
     const v = videoRef.current;
@@ -563,12 +566,8 @@ export function usePlayer(
       wasPlayingBeforeSeekRef.current = wasPlaying;
       setTranscodeStartTime(Math.floor(currentPos));
       setStreamMode("hls");
-      setState((s) => ({
-        ...s,
-        currentTime: currentPos,
-        isBuffering: true,
-        bufferedEnd: currentPos,
-      }));
+      time.set({ currentTime: currentPos, bufferedEnd: currentPos });
+      setState((s) => ({ ...s, isBuffering: true }));
       showStreamToastMessage("Switched to Direct Stream (Audio Transcode)");
     } else {
       setTranscodeStartTime(0);
@@ -580,11 +579,12 @@ export function usePlayer(
       const INCOMPATIBLE_BROWSER_AUDIO = ['eac3', 'ac3', 'dts', 'dts-hd', 'truehd'];
       const hasDolby = codec && INCOMPATIBLE_BROWSER_AUDIO.includes(codec);
 
+      time.set({ currentTime: currentPos });
       if (state.activeAudioTrack > 0) {
-        setState((s) => ({ ...s, activeAudioTrack: 0, currentTime: currentPos, isBuffering: true }));
+        setState((s) => ({ ...s, activeAudioTrack: 0, isBuffering: true }));
         showStreamToastMessage(hasDolby ? `Direct Play (Warning: ${codec.toUpperCase()} may not play sound in browser)` : "Switched to Direct Play");
       } else {
-        setState((s) => ({ ...s, currentTime: currentPos, isBuffering: true }));
+        setState((s) => ({ ...s, isBuffering: true }));
         showStreamToastMessage(hasDolby ? `Direct Play (Warning: ${codec.toUpperCase()} may not play sound in browser)` : "Switched to Direct Play");
       }
       setStreamMode("direct");
@@ -593,7 +593,7 @@ export function usePlayer(
     setTimeout(() => {
       ignorePauseRef.current = false;
     }, 300);
-  }, [needsTranscode, transcodeStartTime, state.activeAudioTrack, showStreamToastMessage]);
+  }, [needsTranscode, transcodeStartTime, state.activeAudioTrack, state.audioTracks, showStreamToastMessage, time]);
 
   const setCueText = useCallback((text: string) => {
     setState((s) => ({ ...s, currentCueText: text }));
@@ -639,6 +639,7 @@ export function usePlayer(
     videoRef,
     containerRef,
     state,
+    time,
     videoSrc,
     needsTranscode,
     transcodeStartTime,

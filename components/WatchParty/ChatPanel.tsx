@@ -13,8 +13,11 @@ import {
   Users,
   Radio,
   Sparkles,
+  Link2,
 } from "lucide-react";
 import MembersList from "./MembersList";
+import { copyText } from "./copyText";
+import { useInviteLink } from "@/hooks/useInviteLink";
 import type { PublicMember } from "@/lib/party/protocol";
 import type { ChatMessage } from "@/lib/party/session";
 import type { VoicePeer } from "@/hooks/useVoiceChat";
@@ -39,6 +42,10 @@ interface ChatPanelProps {
   onLeaveVoice?: () => void;
   onToggleMute?: () => void;
   myName?: string;
+  /** Host only: hand the role to that member. */
+  onMakeHost?: (memberId: string) => void;
+  /** Host only: wait again for members marked as catching up. */
+  onWaitForEveryone?: () => void;
 }
 
 const AVATAR_COLORS = [
@@ -78,9 +85,14 @@ export default function ChatPanel({
   onLeaveVoice,
   onToggleMute,
   myName,
+  onMakeHost,
+  onWaitForEveryone,
 }: ChatPanelProps) {
   const [text, setText] = useState("");
   const [copied, setCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState<boolean | null>(null);
+  const inviteLink = useInviteLink(roomCode);
+  const canInvite = inviteLink !== undefined && !inviteLink.startsWith("/");
   const [failed, setFailed] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -113,14 +125,19 @@ export default function ChatPanel({
 
   const handleCopyCode = async () => {
     if (!roomCode) return;
-    try {
-      await navigator.clipboard.writeText(roomCode);
+    if (await copyText(roomCode)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (e) {
-      console.warn("Failed to copy room code:", e);
     }
   };
+
+  const handleCopyLink = async () => {
+    if (!canInvite) return;
+    setLinkCopied(await copyText(inviteLink));
+    setTimeout(() => setLinkCopied(null), 2000);
+  };
+
+  const catchingUp = members.filter((m) => m.status === "catchingUp");
 
   if (!isOpen) return null;
 
@@ -169,6 +186,18 @@ export default function ChatPanel({
               ) : (
                 <Copy className="w-3 h-3 text-white/50" />
               )}
+            </button>
+          )}
+
+          {/* Invite link: the LAN address, copied also on plain http */}
+          {canInvite && (
+            <button
+              onClick={handleCopyLink}
+              className="glass-md rounded-full px-2.5 py-1 text-[11px] font-semibold text-white/80 hover:text-white hover:bg-white/15 flex items-center gap-1.5 transition-all"
+              title={`Copy invite link ${inviteLink}`}
+            >
+              {linkCopied === true ? <Check className="w-3 h-3 text-emerald-400" /> : <Link2 className="w-3 h-3 text-white/60" />}
+              <span>{linkCopied === true ? "Copied" : linkCopied === false ? "Copy failed" : "Invite"}</span>
             </button>
           )}
 
@@ -291,12 +320,19 @@ export default function ChatPanel({
         </div>
       )}
 
-      {/* ── MEMBERS AVATARS ROW (when voice is inactive) ── */}
-      {!isVoiceEnabled && (
-        <div className="p-3 border-b border-white/10 bg-white/[0.02]">
-          <MembersList members={members} compact />
-        </div>
-      )}
+      {/* ── MEMBERS: how each is doing; the host can hand over the role ── */}
+      <div className="p-3 border-b border-white/10 bg-white/[0.02] max-h-48 overflow-y-auto space-y-2">
+        <MembersList members={members} rows onMakeHost={isHost ? onMakeHost : undefined} />
+        {isHost && onWaitForEveryone && catchingUp.length > 0 && (
+          <button
+            onClick={onWaitForEveryone}
+            className="w-full glass-md rounded-full px-3 py-1.5 text-[11px] font-semibold text-amber-200 hover:text-white hover:bg-white/15 transition-all"
+            title={`Wait for everyone: ${catchingUp.map((m) => m.name).join(", ")}`}
+          >
+            Wait for everyone
+          </button>
+        )}
+      </div>
 
       {/* ── CHAT MESSAGES STREAM ── */}
       <div

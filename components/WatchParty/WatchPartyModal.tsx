@@ -2,11 +2,13 @@
 
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { X, Users, Copy, Check, Loader2, Search, Play, Tv, ChevronLeft, Film, Sparkles } from "lucide-react";
+import { X, Users, Loader2, Search, Play, Tv, ChevronLeft, Film, Sparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { reasonOf, rememberedName, rememberName, useWatchParty } from "@/hooks/useWatchParty";
 import { getSession } from "@/lib/party/session";
 import MembersList from "./MembersList";
+import InviteLink from "./InviteLink";
+import ResumeChoice from "./ResumeChoice";
 
 interface MediaItem {
   id: number;
@@ -55,7 +57,6 @@ export default function WatchPartyModal({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [browseTab, setBrowseTab] = useState<"movies" | "series">("movies");
 
   // Join tab state
@@ -177,8 +178,6 @@ export default function WatchPartyModal({
     return acc;
   }, {} as Record<number, MediaItem[]>);
 
-  const shareLink = typeof window !== "undefined" ? `${window.location.origin}/join/${roomCode}` : "";
-
   const handleSelectMovie = (media: MediaItem) => {
     setSelectedMedia(media);
     setCreateStep("name");
@@ -194,11 +193,11 @@ export default function WatchPartyModal({
     setCreateStep("name");
   };
 
-  const handleCreate = async () => {
+  const handleCreate = async (startPosition: number) => {
     if (!selectedMedia || !hostName.trim() || creating) return;
     setCreating(true);
     setError(null);
-    const ack = await getSession().create(selectedMedia.id, hostName.trim(), 0);
+    const ack = await getSession().create(selectedMedia.id, hostName.trim(), startPosition);
     setCreating(false);
     if (!ack.ok) {
       if (ack.error !== "cancelled") setError(reasonOf(ack.error));
@@ -212,14 +211,6 @@ export default function WatchPartyModal({
   const handleStart = () => {
     setStarting(true);
     getSession().start();
-  };
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(shareLink);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch { /* not on every address */ }
   };
 
   const handleJoin = () => {
@@ -471,7 +462,6 @@ export default function WatchPartyModal({
                       type="text"
                       value={hostName}
                       onChange={(e) => setHostName(e.target.value.slice(0, 20))}
-                      onKeyDown={(e) => e.key === "Enter" && handleCreate()}
                       placeholder="Enter your name..."
                       autoFocus
                       className="w-full glass-card px-4 py-3.5 text-white text-sm placeholder:text-white/20 focus:outline-none focus:border-white/20 transition-colors"
@@ -480,17 +470,15 @@ export default function WatchPartyModal({
 
                   {error && <p className="text-red-400 text-xs">{error}</p>}
 
-                  <button
-                    onClick={handleCreate}
-                    disabled={!hostName.trim() || creating}
-                    className="w-full bg-white hover:bg-white/90 disabled:opacity-40 disabled:hover:bg-white text-black font-bold py-3.5 rounded-full transition-all flex items-center justify-center gap-2.5 shadow-[0_0_30px_rgba(255,255,255,0.1)] hover:shadow-[0_0_40px_rgba(255,255,255,0.2)]"
-                  >
-                    {creating ? (
-                      <><Loader2 className="w-4 h-4 animate-spin" /> Creating...</>
-                    ) : (
-                      <><Sparkles className="w-4 h-4" /> Create Room</>
-                    )}
-                  </button>
+                  <ResumeChoice
+                    mediaId={selectedMedia?.id ?? null}
+                    disabled={!hostName.trim()}
+                    creating={creating}
+                    onCreate={handleCreate}
+                    createLabel={<><Sparkles className="w-4 h-4" /> Create Room</>}
+                    primary="w-full bg-white hover:bg-white/90 disabled:opacity-40 disabled:hover:bg-white text-black font-bold py-3.5 rounded-full transition-all flex items-center justify-center gap-2.5 shadow-[0_0_30px_rgba(255,255,255,0.1)] hover:shadow-[0_0_40px_rgba(255,255,255,0.2)]"
+                    secondary="w-full glass-card hover:bg-white/10 disabled:opacity-40 text-white font-bold py-3.5 rounded-full transition-all flex items-center justify-center gap-2.5"
+                  />
                 </div>
               )}
 
@@ -505,17 +493,8 @@ export default function WatchPartyModal({
                     <p className="text-white text-4xl font-black tracking-[0.3em] select-all relative bg-gradient-to-r from-white via-white to-white/70 bg-clip-text">{roomCode}</p>
                   </div>
 
-                  {/* Share link */}
-                  <div className="flex items-center gap-2">
-                    <input type="text" value={shareLink} readOnly
-                      className="flex-1 glass-card px-3.5 py-3 text-white/50 text-xs font-mono truncate focus:outline-none"
-                    />
-                    <button onClick={handleCopy}
-                      className="glass-card hover:bg-white/10 text-white px-4 py-3 text-xs font-bold flex items-center gap-1.5 transition-all shrink-0"
-                    >
-                      {copied ? <><Check className="w-3.5 h-3.5 text-emerald-400" /> Copied</> : <><Copy className="w-3.5 h-3.5" /> Copy</>}
-                    </button>
-                  </div>
+                  {/* Share link: on the address others at home open, never localhost */}
+                  <InviteLink code={roomCode} />
 
                   {/* Members */}
                   <div className="glass-card p-4 rounded-xl">

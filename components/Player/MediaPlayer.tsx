@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useCallback, useState } from "react";
+import { memo, useEffect, useRef, useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   X,
@@ -19,6 +19,8 @@ import {
   Check,
   Tv,
   Users,
+  SkipForward,
+  Timer,
 } from "lucide-react";
 import { usePlayer } from "./usePlayer";
 import { usePartyControls, type WatchPartyMode } from "./usePartyControls";
@@ -29,6 +31,80 @@ import AudioMenu from "./AudioMenu";
 import StreamModeMenu from "./StreamModeMenu";
 import StatsForNerdsModal from "./StatsForNerdsModal";
 import { PLAYER_POPUP_GLASS_STYLE, PLAYER_PILL_GLASS_STYLE } from "./playerStyles";
+import { usePlayerTime, type PlayerTime, type PlayerTimeStore } from "./playerTime";
+import { DELAY_MAX, DELAY_MIN, DELAY_STEP } from "@/lib/party/protocol";
+
+// Format negative remaining time e.g. -38:15
+function formatRemainingTime(current: number, total: number) {
+  if (!isFinite(total) || total <= 0) return "-0:00";
+  const remaining = Math.max(0, total - current);
+  const h = Math.floor(remaining / 3600);
+  const m = Math.floor((remaining % 3600) / 60);
+  const s = Math.floor(remaining % 60);
+  const formatted =
+    h > 0
+      ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+      : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `-${formatted}`;
+}
+
+function formatTime(s: number) {
+  if (!isFinite(s) || s < 0) return "0:00";
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = Math.floor(s % 60);
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+    : `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+const currentOf = (t: PlayerTime) => t.currentTime;
+const bufferedOf = (t: PlayerTime) => t.bufferedEnd;
+
+/** The time as it moves; only this renders with it. A seek on its way shows where it goes. */
+function TimeText({ time, shownSeek, duration, remaining = false }: { time: PlayerTimeStore; shownSeek: number | null; duration?: number; remaining?: boolean }) {
+  const playedAt = usePlayerTime(time, currentOf);
+  const current = shownSeek ?? playedAt;
+  return <>{remaining ? formatRemainingTime(current, duration ?? 0) : formatTime(current)}</>;
+}
+
+/** The scrubber's loaded and played parts and its knob. */
+function ScrubberFill({ time, shownSeek, duration, showKnob }: { time: PlayerTimeStore; shownSeek: number | null; duration: number; showKnob: boolean }) {
+  const playedAt = usePlayerTime(time, currentOf);
+  const bufferedEnd = usePlayerTime(time, bufferedOf);
+  const current = shownSeek ?? playedAt;
+  const progressPercent = duration > 0 ? (current / duration) * 100 : 0;
+  const bufferedPercent = duration > 0 ? (bufferedEnd / duration) * 100 : 0;
+  return (
+    <>
+      <div className="w-full h-1 group-hover/scrub:h-1.5 rounded-full bg-white/20 transition-all overflow-hidden relative">
+        <div
+          className="absolute inset-y-0 left-0 bg-white/40 rounded-full transition-all duration-150"
+          style={{ width: `${Math.min(100, Math.max(0, bufferedPercent))}%` }}
+        />
+        <div
+          className="absolute inset-y-0 left-0 bg-white rounded-full shadow-[0_0_8px_rgba(255,255,255,0.7)]"
+          style={{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }}
+        />
+      </div>
+
+      <div
+        className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md pointer-events-none transition-transform duration-100 ${showKnob ? "scale-100" : "scale-0"
+          }`}
+        style={{ left: `${Math.min(100, Math.max(0, progressPercent))}%` }}
+      />
+    </>
+  );
+}
+
+/** With ?rig=1 the test rig counts renders of the player. */
+function countRender() {
+  if (typeof window === "undefined" || !/[?&]rig=1(&|$)/.test(window.location.search)) return;
+  const w = window as unknown as { __renders?: number };
+  w.__renders = (w.__renders ?? 0) + 1;
+}
+
+const formatDelay = (ms: number) => (ms === 0 ? "0 ms" : `${ms > 0 ? "+" : "−"}${Math.abs(ms)} ms`);
 
 interface MediaPlayerProps {
   mediaId: string;
@@ -43,7 +119,7 @@ interface MediaPlayerProps {
   watchPartyMode?: WatchPartyMode;
 }
 
-export default function MediaPlayer({
+function MediaPlayer({
   mediaId,
   title,
   type,
@@ -55,12 +131,14 @@ export default function MediaPlayer({
   initialWatchProgress = 0,
   watchPartyMode,
 }: MediaPlayerProps) {
+  countRender();
   const router = useRouter();
 
   const {
     videoRef,
     containerRef,
     state,
+    time,
     videoSrc,
     needsTranscode,
     transcodeStartTime,
@@ -97,13 +175,33 @@ export default function MediaPlayer({
 
   const party = usePartyControls(watchPartyMode, videoRef, state);
   const isPlaying = watchPartyMode ? watchPartyMode.playing : state.isPlaying;
-  const currentTime = party.shownSeek ?? state.currentTime;
   const wpTogglePlay = watchPartyMode ? party.toggle : togglePlay;
   const wpSeek = watchPartyMode ? party.seek : seek;
   const wpSkipBack = watchPartyMode ? party.skipBack : skipBack;
   const wpSkipForward = watchPartyMode ? party.skipForward : skipForward;
   const partyAdapter = watchPartyMode?.adapter;
   const onLeaveParty = watchPartyMode?.onLeave;
+
+  // The host of a party of a series can move everyone on to the next episode; the room stays.
+  const isPartyHost = watchPartyMode?.isHost === true;
+  const [nextEpisode, setNextEpisode] = useState<{ id: number; label: string } | null>(null);
+  useEffect(() => {
+    if (!isPartyHost || type !== "show") return;
+    let isOver = false;
+    fetch(`/api/next-episode?id=${mediaId}`)
+      .then((r) => r.json())
+      .then((d: { nextEpisode: { id: number; season: number | null; episode_start: number | null } | null }) => {
+        if (isOver || !d.nextEpisode) return;
+        const n = d.nextEpisode;
+        setNextEpisode({ id: n.id, label: `S${String(n.season ?? 1).padStart(2, "0")}E${String(n.episode_start ?? 1).padStart(2, "0")}` });
+      })
+      .catch(() => {});
+    return () => { isOver = true; };
+  }, [isPartyHost, type, mediaId]);
+  const partyCommand = watchPartyMode?.onCommand;
+  const goToNextEpisode = useCallback(() => {
+    if (nextEpisode && partyCommand) partyCommand({ type: "media", mediaId: nextEpisode.id });
+  }, [nextEpisode, partyCommand]);
 
   const close = useCallback(() => {
     if (onLeaveParty) onLeaveParty();
@@ -122,6 +220,7 @@ export default function MediaPlayer({
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [showStreamMenu, setShowStreamMenu] = useState(false);
   const [speed, setSpeed] = useState(1);
+  const [showDelayMenu, setShowDelayMenu] = useState(false);
   const [switchingAudio, setSwitchingAudio] = useState(false);
 
   // Keep controls visible whenever any modal/popup is open or hovering controls
@@ -130,7 +229,8 @@ export default function MediaPlayer({
     showSubMenu ||
     showAudioMenu ||
     showSpeedMenu ||
-    showStreamMenu;
+    showStreamMenu ||
+    showDelayMenu;
 
   const [isHoveringControls, setIsHoveringControls] = useState(false);
   const controlsVisible = state.showControls || isAnyMenuOpen || isHoveringControls;
@@ -180,34 +280,11 @@ export default function MediaPlayer({
       setShowAudioMenu(false);
       setShowSubMenu(false);
       setShowStreamMenu(false);
+      setShowDelayMenu(false);
     };
     window.addEventListener("click", handleOutside);
     return () => window.removeEventListener("click", handleOutside);
   }, []);
-
-  // Format negative remaining time e.g. -38:15
-  const formatRemainingTime = (current: number, total: number) => {
-    if (!isFinite(total) || total <= 0) return "-0:00";
-    const remaining = Math.max(0, total - current);
-    const h = Math.floor(remaining / 3600);
-    const m = Math.floor((remaining % 3600) / 60);
-    const s = Math.floor(remaining % 60);
-    const formatted =
-      h > 0
-        ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
-        : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-    return `-${formatted}`;
-  };
-
-  const formatTime = (s: number) => {
-    if (!isFinite(s) || s < 0) return "0:00";
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const sec = Math.floor(s % 60);
-    return h > 0
-      ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
-      : `${m}:${String(sec).padStart(2, "0")}`;
-  };
 
   // Picture in Picture
   const togglePiP = async () => {
@@ -598,10 +675,6 @@ export default function MediaPlayer({
     [handleVolumeSeek]
   );
 
-  const progressPercent =
-    state.duration > 0 ? (currentTime / state.duration) * 100 : 0;
-  const bufferedPercent =
-    state.duration > 0 ? (state.bufferedEnd / state.duration) * 100 : 0;
   const hoverTime =
     state.duration > 0 && scrubberRef.current
       ? (hoverX / scrubberRef.current.clientWidth) * state.duration
@@ -936,6 +1009,27 @@ export default function MediaPlayer({
                   </button>
                 )}
 
+                {/* Sync delay: for speakers that lag or lead */}
+                {watchPartyMode?.onDelay && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowDelayMenu(!showDelayMenu);
+                      setShowAudioMenu(false);
+                      setShowSubMenu(false);
+                      setShowStreamMenu(false);
+                    }}
+                    className={`h-7 px-2 flex items-center gap-1 rounded-full text-xs font-semibold transition-all ${(watchPartyMode.delayMs ?? 0) !== 0 || showDelayMenu
+                      ? "bg-white/20 text-violet-300 shadow-sm"
+                      : "text-white/80 hover:text-white hover:bg-white/10"
+                      }`}
+                    title="Sync delay"
+                  >
+                    <Timer className="w-4 h-4" />
+                    <span className="text-[11px] font-medium">{formatDelay(watchPartyMode.delayMs ?? 0)}</span>
+                  </button>
+                )}
+
                 {/* Audio Tracks Button */}
                 {!watchPartyMode && (
                   <button
@@ -1061,6 +1155,53 @@ export default function MediaPlayer({
                 </div>
               )}
 
+              {showDelayMenu && watchPartyMode?.onDelay && (
+                <div
+                  style={PLAYER_POPUP_GLASS_STYLE}
+                  className="fixed sm:absolute bottom-20 sm:bottom-full right-3 sm:right-0 mb-3 rounded-2xl p-3 shadow-2xl z-50 text-white min-w-[280px] sm:min-w-[320px] max-w-[calc(100vw-1.5rem)] animate-in fade-in zoom-in-95 origin-bottom-right duration-150 select-none"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10 px-1 text-[11px] font-bold uppercase tracking-wider text-white/50">
+                    <span className="flex items-center gap-1.5">
+                      <Timer className="w-3.5 h-3.5 text-white/70" />
+                      Sync delay
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-violet-300 px-2 py-0.5 rounded-full bg-white/10">
+                      {formatDelay(watchPartyMode.delayMs ?? 0)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 py-2 px-1">
+                    <button
+                      onClick={() => watchPartyMode.onDelay?.((watchPartyMode.delayMs ?? 0) - DELAY_STEP)}
+                      className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-sm font-bold"
+                      title="Earlier"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="range"
+                      aria-label="Sync delay"
+                      min={DELAY_MIN}
+                      max={DELAY_MAX}
+                      step={DELAY_STEP}
+                      value={watchPartyMode.delayMs ?? 0}
+                      onChange={(e) => watchPartyMode.onDelay?.(Number(e.target.value))}
+                      className="flex-1 accent-violet-400"
+                    />
+                    <button
+                      onClick={() => watchPartyMode.onDelay?.((watchPartyMode.delayMs ?? 0) + DELAY_STEP)}
+                      className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-sm font-bold"
+                      title="Later"
+                    >
+                      +
+                    </button>
+                  </div>
+                  <p className="text-white/40 text-[11px] px-1">
+                    Later if the sound of this device lags behind the others, earlier if it leads. Kept on this device.
+                  </p>
+                </div>
+              )}
+
               {showAudioMenu && (
                 <AudioMenu
                   tracks={state.audioTracks}
@@ -1103,7 +1244,7 @@ export default function MediaPlayer({
           {/* Full-Width Apple Scrubber */}
           <div className="w-full flex items-center gap-2.5 sm:gap-3 select-none">
             <span className="text-white/80 text-[11px] sm:text-xs font-mono font-medium tracking-tight tabular-nums w-11 sm:w-12 text-left shrink-0">
-              {formatTime(currentTime)}
+              <TimeText time={time} shownSeek={party.shownSeek} />
             </span>
 
             <div
@@ -1115,22 +1256,7 @@ export default function MediaPlayer({
               onMouseMove={handleScrubberMouseMove}
               className="flex-1 relative h-1 hover:h-2 py-2 transition-all duration-150 cursor-pointer group/scrub flex items-center"
             >
-              <div className="w-full h-1 group-hover/scrub:h-1.5 rounded-full bg-white/20 transition-all overflow-hidden relative">
-                <div
-                  className="absolute inset-y-0 left-0 bg-white/40 rounded-full transition-all duration-150"
-                  style={{ width: `${Math.min(100, Math.max(0, bufferedPercent))}%` }}
-                />
-                <div
-                  className="absolute inset-y-0 left-0 bg-white rounded-full shadow-[0_0_8px_rgba(255,255,255,0.7)]"
-                  style={{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }}
-                />
-              </div>
-
-              <div
-                className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md pointer-events-none transition-transform duration-100 ${isHoveringScrubber || isDraggingScrubber ? "scale-100" : "scale-0"
-                  }`}
-                style={{ left: `${Math.min(100, Math.max(0, progressPercent))}%` }}
-              />
+              <ScrubberFill time={time} shownSeek={party.shownSeek} duration={state.duration} showKnob={isHoveringScrubber || isDraggingScrubber} />
 
               {isHoveringScrubber && state.duration > 0 && (
                 <div
@@ -1143,7 +1269,7 @@ export default function MediaPlayer({
             </div>
 
             <span className="text-white/80 text-[11px] sm:text-xs font-mono font-medium tracking-tight tabular-nums w-13 sm:w-14 text-right shrink-0">
-              {formatRemainingTime(currentTime, state.duration)}
+              <TimeText time={time} shownSeek={party.shownSeek} duration={state.duration} remaining />
             </span>
           </div>
 
@@ -1160,6 +1286,17 @@ export default function MediaPlayer({
                 <Info className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Info</span>
               </button>
+              {nextEpisode && isPartyHost && (
+                <button
+                  onClick={goToNextEpisode}
+                  style={PLAYER_PILL_GLASS_STYLE}
+                  className="!rounded-full px-2.5 sm:px-4 py-1.5 text-xs font-semibold text-white/90 hover:text-white hover:bg-white/15 transition-all flex items-center gap-1.5 shrink-0"
+                  title={`Next episode (${nextEpisode.label}) for everyone`}
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Next episode</span>
+                </button>
+              )}
             </div>
 
             {/* Center Playback Controls Capsule [ ⏪ 10s | ▶ / ⏸ Play/Pause | ⏩ 10s ] */}
@@ -1266,6 +1403,7 @@ export default function MediaPlayer({
         <StatsForNerdsModal
           videoRef={videoRef}
           state={state}
+          currentTime={() => time.get().currentTime}
           filename={filename}
           mediaId={mediaId}
           streamMode={streamMode}
@@ -1277,3 +1415,6 @@ export default function MediaPlayer({
     </div>
   );
 }
+
+/** Rendered anew only when what it is given changes: a party page renders often, the player need not. */
+export default memo(MediaPlayer);

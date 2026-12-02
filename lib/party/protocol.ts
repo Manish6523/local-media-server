@@ -32,6 +32,10 @@ export const PING_INTERVAL = 5000;
 export const PING_TIMEOUT = 5000;
 /** Bytes of one message. Everything said here, and the old voice offers, are a few kB. */
 export const MESSAGE_MAX = 256 * 1024;
+/** The device's own delay setting (ms): what it follows is shifted by this, for speakers that lag or lead. */
+export const DELAY_MIN = -500;
+export const DELAY_MAX = 500;
+export const DELAY_STEP = 50;
 
 /** `duration <= 0` means unknown. `intent` is what the room does when not waiting. `serverTime` is the send time. */
 export interface Timeline {

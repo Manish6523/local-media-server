@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import MediaPlayer from "@/components/Player/MediaPlayer";
@@ -81,7 +81,7 @@ export default function WatchPartyPage() {
   const isHost = here?.isHost ?? false;
 
   const [adapter] = useState(() => new VideoAdapter({ canChangeRate: true }));
-  const { blocked, cannotPlay, missing, unblock } = usePartyController(adapter);
+  const { blocked, cannotPlay, missing, unblock, delayMs, setDelay } = usePartyController(adapter);
   const { playing, onCommand } = usePartyCommands(timeline);
   const { media, error } = useMedia(here && here.mediaId > 0 ? here.mediaId : null);
 
@@ -155,6 +155,26 @@ export default function WatchPartyPage() {
     return () => document.removeEventListener("keydown", handler);
   }, [isVoiceEnabled, toggleVoiceMute]);
 
+  const memberCount = members.length;
+  /** The same object until something it holds changes: the player is rendered anew only then. */
+  const watchPartyMode = useMemo(() => ({
+    isHost,
+    adapter,
+    playing,
+    onCommand,
+    onLeave: leave,
+    memberCount,
+    unreadCount,
+    isChatOpen,
+    onToggleChat: toggleChat,
+    delayMs,
+    onDelay: setDelay,
+  }), [isHost, adapter, playing, onCommand, leave, memberCount, unreadCount, isChatOpen, toggleChat, delayMs, setDelay]);
+
+  const continueNow = useCallback(() => onCommand({ type: "continue" }), [onCommand]);
+  const waitForEveryone = useCallback(() => onCommand({ type: "waitForAll" }), [onCommand]);
+  const makeHost = useCallback((memberId: string) => getSession().handOver(memberId), []);
+
   if (ended === "ended") return <Notice text="This watch party has ended." />;
   if (ended === "replaced") {
     return <Notice text="This watch party is open in another tab." action={{ label: "Use this tab", run: resume }} />;
@@ -186,17 +206,7 @@ export default function WatchPartyPage() {
           episodeEnd={media.episode_end}
           filename={media.filename}
           exactDuration={media.exactDuration || 0}
-          watchPartyMode={{
-            isHost,
-            adapter,
-            playing,
-            onCommand,
-            onLeave: leave,
-            memberCount: members.length,
-            unreadCount,
-            isChatOpen,
-            onToggleChat: toggleChat,
-          }}
+          watchPartyMode={watchPartyMode}
         />
 
         {(cannotPlay || missing) && (
@@ -211,6 +221,7 @@ export default function WatchPartyPage() {
         <SyncOverlay
           visible={timeline?.gathering ?? false}
           waitingMembers={members.filter((m) => m.waitingFor).map((m) => m.name)}
+          onContinue={isHost ? continueNow : undefined}
         />
 
         {blocked && (
@@ -252,6 +263,8 @@ export default function WatchPartyPage() {
         onLeaveVoice={leaveVoice}
         onToggleMute={toggleVoiceMute}
         myName={members.find((m) => m.id === here.memberId)?.name}
+        onMakeHost={makeHost}
+        onWaitForEveryone={waitForEveryone}
       />
     </div>
   );
