@@ -127,8 +127,11 @@ export async function startServer() {
   };
 }
 
-/** Launches headless Chrome and returns a minimal page driver over the DevTools protocol. */
-export async function launch(origin, { width = 1920, height = 1080, init = '' } = {}) {
+/** A stored pairing token, so pages do not go to the pairing screen (the mock server does not check it). */
+export const TEST_TV_TOKEN = 'T'.repeat(43);
+
+/** Launches headless Chrome and returns a minimal page driver. `tvToken: null` starts unpaired. */
+export async function launch(origin, { width = 1920, height = 1080, init = '', tvToken = TEST_TV_TOKEN } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vidlock-chrome-'));
   const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--no-first-run', '--autoplay-policy=no-user-gesture-required', '--disable-gpu', '--hide-scrollbars',
@@ -164,7 +167,7 @@ export async function launch(origin, { width = 1920, height = 1080, init = '' } 
   await cdp('Runtime.enable');
   await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.addScriptToEvaluateOnNewDocument', {
-    source: `try { localStorage.setItem('vidlock_server_ip', ${JSON.stringify(origin)}); } catch (e) {}\n${init}`
+    source: `try { localStorage.setItem('vidlock_server_ip', ${JSON.stringify(origin)}); ${tvToken ? `if (!localStorage.getItem('vidlock_tv_token')) localStorage.setItem('vidlock_tv_token', ${JSON.stringify(tvToken)});` : ''} } catch (e) {}\n${init}`
   });
 
   const page = {

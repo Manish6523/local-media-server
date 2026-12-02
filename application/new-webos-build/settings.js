@@ -13,7 +13,13 @@ class SettingsView {
 
     const inputIp = document.getElementById('input-server-ip');
     if (inputIp) inputIp.value = window.API.serverUrl;
-    window.onTVBack = () => this.closeFolderBrowser();
+    window.onTVBack = () => this.closePairing() || this.closeFolderBrowser();
+
+    this.bindPairing();
+    if (!window.API.tvToken() || window.location.hash === '#pair') this.openPairing();
+    window.addEventListener('hashchange', () => {
+      if (window.location.hash === '#pair') this.openPairing();
+    });
 
     this.bindServerControls();
     this.bindPreferenceToggles();
@@ -24,10 +30,96 @@ class SettingsView {
     await this.loadServerData();
 
     window.nav.scan();
+    if (this.pairingOpen()) return;
     const firstFocus = document.getElementById('input-server-ip');
     if (firstFocus) {
       const idx = window.nav.elements.indexOf(firstFocus);
       if (idx !== -1) window.nav.focus(idx);
+    }
+  }
+
+  pairingOpen() {
+    const screen = document.getElementById('pair-screen');
+    return Boolean(screen) && !screen.classList.contains('hidden');
+  }
+
+  /** The "Pair with your server" screen. Without a token it cannot be closed: nothing else works unpaired. */
+  openPairing() {
+    const screen = document.getElementById('pair-screen');
+    if (!screen) return;
+    const wasOpen = this.pairingOpen();
+    screen.classList.remove('hidden');
+    document.getElementById('pair-cancel').classList.toggle('hidden', !window.API.tvToken());
+    if (wasOpen) return;
+    document.getElementById('pair-server-ip').value = window.API.serverUrl;
+    document.getElementById('pair-name').value = localStorage.getItem('vidlock_tv_name') || 'TV';
+    document.getElementById('pair-msg').textContent = '';
+    this.pairCode.clear();
+    this.pairCode.focus();
+  }
+
+  /** Back on the pairing screen: closes it only when this TV is paired. True when Back was used here. */
+  closePairing() {
+    if (!this.pairingOpen()) return false;
+    if (!window.API.tvToken()) return true;
+    document.getElementById('pair-screen').classList.add('hidden');
+    if (window.location.hash === '#pair') history.replaceState(null, '', window.location.pathname + window.location.search);
+    window.nav.scan();
+    window.nav.focusElement(document.getElementById('btn-open-pair'));
+    return true;
+  }
+
+  bindPairing() {
+    const msg = document.getElementById('pair-msg');
+    const submit = () => this.submitPairing();
+    this.pairCode = window.UI.codeCells(document.getElementById('pair-code'), submit);
+    document.getElementById('pair-submit').onclick = submit;
+    document.getElementById('pair-cancel').onclick = () => this.closePairing();
+    document.getElementById('btn-open-pair').onclick = () => {
+      msg.textContent = '';
+      this.openPairing();
+    };
+    this.renderPairState();
+  }
+
+  renderPairState() {
+    const label = document.getElementById('pair-state');
+    if (label) label.innerText = window.API.tvToken() ? 'Paired with this server' : 'Not paired';
+  }
+
+  async submitPairing() {
+    if (this.pairing) return;
+    const msg = document.getElementById('pair-msg');
+    const code = this.pairCode.value();
+    const url = document.getElementById('pair-server-ip').value.trim().replace(/\/+$/, '');
+    const name = document.getElementById('pair-name').value.trim() || 'TV';
+    if (code.length !== 6) {
+      msg.textContent = 'Enter the 6 characters shown on the PC';
+      return;
+    }
+    if (!url) {
+      msg.textContent = 'Cannot reach the server';
+      return;
+    }
+    this.pairing = true;
+    msg.textContent = 'Pairing...';
+    try {
+      const paired = await window.API.pair(url, code, name);
+      if (!paired || typeof paired.token !== 'string') throw new Error('Unexpected answer');
+      window.API.setServerUrl(url);
+      window.API.setTvToken(paired.token);
+      localStorage.setItem('vidlock_tv_name', name);
+      this.saveServerPreset(url);
+      msg.textContent = 'Paired';
+      window.location.href = 'index.html';
+    } catch (err) {
+      msg.textContent = err && err.message === 'HTTP 403'
+        ? 'Wrong or expired code — make a new one on the PC'
+        : 'Cannot reach the server';
+      this.pairCode.clear();
+      this.pairCode.focus();
+    } finally {
+      this.pairing = false;
     }
   }
 
@@ -199,9 +291,10 @@ class SettingsView {
         statusMsg.innerText = 'Testing connection...';
         const t0 = performance.now();
         try {
-          await window.API.request(`${testUrl}/api/system-info`, {}, res => res.json());
+          const status = await window.API.pairStatus(testUrl);
           const ms = Math.round(performance.now() - t0);
-          statusMsg.innerText = `✓ Connected (${ms}ms)`;
+          const paired = status && status.paired && testUrl === window.API.serverUrl;
+          statusMsg.innerText = `✓ Connected (${ms}ms)${paired ? '' : ' · not paired'}`;
         } catch (err) {
           statusMsg.innerText = /^HTTP /.test(err.message) ? `✗ ${err.message}` : '✗ Could not reach server';
         }
@@ -253,17 +346,11 @@ class SettingsView {
   }
 
   async probeServer(baseUrl, timeoutMs = 450) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(`${baseUrl}/api/system-info`, { cache: 'no-store', signal: ctrl.signal });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return data && data.version ? baseUrl : null;
+      const data = await window.API.pairStatus(baseUrl, timeoutMs);
+      return data && data.ok === true ? baseUrl : null;
     } catch {
       return null;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -519,7 +606,7 @@ class SettingsView {
         detailScan.classList.remove('hidden');
       }
 
-      const es = new EventSource(window.API.resolveUrl(`/api/scan?t=${Date.now()}`));
+      const es = new EventSource(window.API.scanUrl());
       let finished = false;
 
       const finish = async (buttonText, detailText) => {
@@ -568,7 +655,8 @@ class SettingsView {
     if (!btnReset) return;
     btnReset.onclick = () => {
       Object.keys(localStorage)
-        .filter(key => key.indexOf('vidlock_') === 0)
+        // Preferences only: the pairing with the server stays.
+        .filter(key => key.indexOf('vidlock_') === 0 && key !== 'vidlock_tv_token')
         .forEach(key => localStorage.removeItem(key));
       window.location.reload();
     };

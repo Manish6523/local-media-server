@@ -95,6 +95,13 @@
               </button>
             </div>
           </div>
+
+          <div class="flex items-center justify-between gap-3 pt-4 border-t border-white/10">
+            <span id="pair-state" class="text-xs font-medium text-white/70">Paired with this server</span>
+            <button id="btn-open-pair" class="focusable px-5 py-2.5 rounded-full apple-glass text-xs font-semibold text-white">
+              Pair with your server
+            </button>
+          </div>
         </section>
 
         <!-- 2. Playback & Library Preferences -->
@@ -273,6 +280,41 @@
       </div>
     </div>
   </main>
+
+  <!-- Pair with your server: shown while this TV has no token (a [data-nav-trap] keeps the remote inside it) -->
+  <section id="pair-screen" data-nav-trap class="hidden fixed inset-0 z-40 flex items-center justify-center px-24 bg-[#0b0c10]/95">
+    <div class="apple-card rounded-3xl p-10 w-full max-w-3xl flex flex-col gap-6">
+      <div>
+        <h2 class="font-display text-4xl font-bold text-white tracking-tight">Pair with your server</h2>
+        <p class="text-sm text-white/65 mt-2">On the PC: VidLock → Settings → TVs → Pair a TV. Then enter the code it shows.</p>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <label for="pair-server-ip" class="text-[11px] font-mono-tag uppercase tracking-wider text-white/55">Server Address</label>
+        <input id="pair-server-ip" type="text"
+          class="focusable w-full px-4 py-3.5 rounded-2xl bg-black/35 border border-white/15 text-white font-mono text-sm outline-none transition-all">
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <span class="text-[11px] font-mono-tag uppercase tracking-wider text-white/55">Code (Up/Down or the number keys)</span>
+        <div id="pair-code" class="flex items-center gap-3"></div>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <label for="pair-name" class="text-[11px] font-mono-tag uppercase tracking-wider text-white/55">Name of this TV</label>
+        <input id="pair-name" type="text" maxlength="40"
+          class="focusable w-full px-4 py-3.5 rounded-2xl bg-black/35 border border-white/15 text-white text-sm outline-none transition-all">
+      </div>
+
+      <div class="flex items-center justify-between gap-4 pt-4 border-t border-white/10">
+        <span id="pair-msg" class="text-sm font-medium text-white/75"></span>
+        <div class="flex items-center gap-3 shrink-0">
+          <button id="pair-cancel" class="hidden focusable px-6 py-3 rounded-full apple-glass text-sm font-semibold text-white">Cancel</button>
+          <button id="pair-submit" class="focusable px-8 py-3 rounded-full bg-white text-black font-bold text-sm shadow-lg">Pair</button>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <script src="api.js"></script>
   <script src="shared.js"></script>

@@ -9,9 +9,12 @@ class SpatialNav {
   }
 
   scan() {
-    // If a floating menu (e.g. player track/subtitle menu) is open, trap focus inside it
+    // An open [data-nav-trap] (the last one, e.g. the pairing screen) keeps focus inside it; so does an open
+    // floating menu (e.g. player track/subtitle menu)
+    const traps = document.querySelectorAll('[data-nav-trap]:not(.hidden)');
     const openMenu = document.getElementById('player-track-menu');
-    const scopeRoot = (openMenu && !openMenu.classList.contains('hidden')) ? openMenu : document;
+    const scopeRoot = traps.length ? traps[traps.length - 1]
+      : (openMenu && !openMenu.classList.contains('hidden')) ? openMenu : document;
     // A load error covers the page: only it and the sidebar can be reached
     const loadError = document.getElementById('load-error');
 

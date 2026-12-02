@@ -1059,7 +1059,7 @@ class PlayerView {
     let actualStart = startSec;
     try {
       const ctrl = new AbortController();
-      const fetchRes = await fetch(hlsUrl, { cache: 'no-store', signal: ctrl.signal });
+      const fetchRes = await fetch(hlsUrl, { cache: 'no-store', signal: ctrl.signal, headers: window.API.tvHeaders() });
       const hdr = fetchRes.headers.get('X-HLS-Actual-Start');
       ctrl.abort(); // discard body — we only needed the headers
       if (hdr !== null) {
@@ -1082,6 +1082,11 @@ class PlayerView {
       const hls = new window.Hls({
         enableWorker: true,
         xhrSetup: (xhr, url) => {
+          // The pairing token, as on every other request to the server. hls.js calls this before opening the
+          // request (and again after opening it if setting a header threw), so open it here first.
+          if (!xhr.readyState) xhr.open('GET', url, true);
+          const headers = window.API.tvHeaders();
+          Object.keys(headers).forEach(name => xhr.setRequestHeader(name, headers[name]));
           if (url.includes('playlist.m3u8')) {
             xhr.addEventListener('load', () => {
               if (self.hlsInstance !== hls) return;

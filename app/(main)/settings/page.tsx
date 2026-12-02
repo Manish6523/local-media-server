@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Settings as SettingsIcon, RefreshCw, LogOut, Check, AlertCircle, Image as ImageIcon, Video, Monitor, Tv, Laptop, Smartphone, Speaker, Eye, EyeOff, Compass, Film, FileVideo, HardDrive, AlertTriangle, Cpu, Zap, Lock, Unlock, MonitorPlay, ExternalLink, Pencil } from "lucide-react";
 import AdminPinGate from "@/components/AdminPinGate";
+import TvPairingSection from "@/components/TvPairingSection";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import FolderPicker from "@/components/FolderPicker";
@@ -1125,6 +1126,9 @@ export default function SettingsPage() {
             </div>
           </div>
         </section>
+
+        {/* Section 2.6 - TVs */}
+        <TvPairingSection />
 
         {/* Section 3 - Danger Zone */}
         <section className="space-y-6 pt-4">

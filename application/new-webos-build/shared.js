@@ -68,6 +68,82 @@ const UI = {
     return UI.escape(path ? window.API.resolveUrl(path) : '');
   },
 
+  /** Characters of pairing and party codes: no 0/O, 1/I, so they can be read off a screen. */
+  CODE_ALPHABET: 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789',
+
+  /**
+   * Six focusable cells for a code entered with the remote: Up/Down cycle the alphabet, number keys 2-9 (and
+   * letter keys) fill a cell and move on, Left/Right move between cells, Enter calls `onEnter`. Keys are taken
+   * on `document` before nav.js (on window) sees them, so focus stays on the cell being edited.
+   * Returns `{ cells, value(), clear(), focus() }`.
+   */
+  codeCells(container, onEnter) {
+    const alphabet = UI.CODE_ALPHABET;
+    const cells = [];
+    container.innerHTML = '';
+    for (let i = 0; i < 6; i++) {
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = 'code-cell focusable w-16 h-20 rounded-2xl bg-black/35 border border-white/15 font-mono text-4xl font-bold text-white flex items-center justify-center';
+      cell.setAttribute('data-code-cell', String(i));
+      cells.push(cell);
+      container.appendChild(cell);
+    }
+    const set = (cell, ch) => {
+      cell.setAttribute('data-value', ch);
+      cell.textContent = ch || '–';
+    };
+    cells.forEach(cell => set(cell, ''));
+    const focusCell = (i) => {
+      if (!window.nav) return;
+      window.nav.scan();
+      window.nav.focusElement(cells[Math.max(0, Math.min(cells.length - 1, i))]);
+    };
+    const fill = (at, ch) => {
+      set(cells[at], ch);
+      if (at < cells.length - 1) focusCell(at + 1);
+    };
+    document.addEventListener('keydown', (e) => {
+      const at = cells.indexOf(document.querySelector('.focusable.focused'));
+      if (at === -1) return;
+      const k = e.keyCode;
+      const cell = cells[at];
+      const now = alphabet.indexOf(cell.getAttribute('data-value') || '');
+      let ch = '';
+      if (k >= 50 && k <= 57) ch = String(k - 48);
+      else if (k >= 98 && k <= 105) ch = String(k - 96);
+      else if (k >= 65 && k <= 90) ch = String.fromCharCode(k);
+      if (k === 38 || k === 40) {
+        const step = k === 38 ? 1 : -1;
+        set(cell, alphabet[now === -1 ? (step === 1 ? 0 : alphabet.length - 1) : (now + step + alphabet.length) % alphabet.length]);
+      } else if (ch && alphabet.indexOf(ch) !== -1) {
+        fill(at, ch);
+      } else if (k === 37 && at > 0) {
+        focusCell(at - 1);
+      } else if (k === 39 && at < cells.length - 1) {
+        focusCell(at + 1);
+      } else if (k === 13) {
+        if (onEnter) onEnter();
+      } else if (k === 8) {
+        set(cell, '');
+        if (at > 0) focusCell(at - 1);
+      } else {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    return {
+      cells,
+      value: () => cells.map(c => c.getAttribute('data-value') || '').join(''),
+      clear: () => cells.forEach(c => set(c, '')),
+      focus: () => {
+        const empty = cells.findIndex(c => !c.getAttribute('data-value'));
+        focusCell(empty === -1 ? 0 : empty);
+      }
+    };
+  },
+
   /** Full-screen "cannot reach the server" notice with a focusable Retry. */
   showLoadError(error) {
     console.error('Could not load from the server:', error);
@@ -163,3 +239,17 @@ class Spotlight {
 
 window.UI = UI;
 window.Spotlight = Spotlight;
+
+// The server answers this app only once it is paired: every page but Settings (which holds the pairing screen)
+// goes there while no token is stored, or when the server says it no longer knows this TV.
+(function requirePairing() {
+  const page = window.location.pathname.split('/').pop() || 'index.html';
+  if (page === 'settings.html') return;
+  if (!window.API.tvToken()) {
+    window.API.pairingLost();
+    return;
+  }
+  window.API.pairStatus()
+    .then(status => { if (status && status.paired === false) window.API.pairingLost(); })
+    .catch(() => { /* unreachable or an older server: the page shows its own error */ });
+})();

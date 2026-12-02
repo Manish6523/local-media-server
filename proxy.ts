@@ -15,8 +15,13 @@ export function originAccess(origin: string | null, host: string | null): "same"
   }
 }
 
-/** What only pages of this server may do: start a program on this computer, or change which programs it starts. */
-const SAME_ONLY = /^\/api\/(play-local|admin|clear-db)(\/|$)/;
+/**
+ * What only pages of this server may do: start a program on this computer, change which programs it starts, make a
+ * TV pairing code or remove a paired TV. (The TV itself pairs with `POST /api/tv-pair` and tests with `tv-pair/status`.)
+ */
+const SAME_ONLY = /^\/api\/(play-local|admin|clear-db|tv-pair\/(?!status\/?$)[^/]+)(\/|$)/;
+/** What only pages of this server may read: the list of paired TVs. */
+const SAME_ONLY_READ = /^\/api\/tv-pair\/?$/;
 
 export function proxy(request: NextRequest) {
   // --- CORS Logic for API routes ---
@@ -31,13 +36,14 @@ export function proxy(request: NextRequest) {
       }
       return NextResponse.next(); // no CORS headers: the browser keeps the answer from that site
     }
-    if (access === "tv" && isWrite && SAME_ONLY.test(request.nextUrl.pathname)) {
+    const path = request.nextUrl.pathname;
+    if (access === "tv" && ((isWrite && SAME_ONLY.test(path)) || (request.method === "GET" && SAME_ONLY_READ.test(path)))) {
       return NextResponse.json({ error: "Not allowed from the TV app" }, { status: 403 });
     }
     const corsHeaders = {
       "Access-Control-Allow-Origin": sent || "*",
       "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With, Range",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With, Range, X-Vidlock-TV",
       "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, X-HLS-Actual-Start",
       "Access-Control-Allow-Credentials": "true",
       "Vary": "Origin",
