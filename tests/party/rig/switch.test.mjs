@@ -751,6 +751,17 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   await R.close(solo);
 
   const p = await running();
+  const began = await p.host.eval('performance.timeOrigin + performance.now()');
+  /** On a failure: the host's saves, what its element did, and what is stored, from `began` on (ms). */
+  const why = async () => {
+    const log = await p.host.eval(`(() => { const r = window.rig, ms = (at) => Math.round(at - ${began});
+      return ['saves: ' + r.progress.filter((x) => x.at >= ${began}).map((x) => (x.beacon ? 'beacon' : 'fetch') + '@' + ms(x.at) + '=' + x.currentTime.toFixed(2)).join(' '),
+        'element: ' + r.events.filter((e) => e.at >= ${began} && ['pause', 'play', 'seeking'].includes(e.type)).map((e) => e.type + '@' + ms(e.at) + '=' + e.position.toFixed(2)).join(' '),
+        'actions: ' + r.calls.filter((c) => c.at >= ${began}).map((c) => c.name + (c.inPress ? '(pressed)' : '') + '@' + ms(c.at)).join(' '),
+        'now ' + ms(performance.timeOrigin + performance.now())].join('\\n'); })()`);
+    say(`progress, host:\n${log}\nstored ${await stored(await R.idOf(five))}, position ${await position(p.host)}`.replace(/\n/g, '\n# '));
+  };
+  try {
   await p.host.waitFor(`${video}.currentTime > 6`, 10_000); // nothing under 5 s is saved: a party just made starts at 0
   await check(p.host, (await saves(p.host)).length);
   await press(p.host, key(' '));
@@ -774,7 +785,28 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   assert.ok(pauses.length >= 1 && pauses.length < paused, `${pauses.length} saves for ${paused} pauses`);
   for (const [i, x] of pauses.slice(1).entries()) assert.ok(x.at - pauses[i].at >= 1990, `${x.at - pauses[i].at} ms apart`);
   assert.ok(Math.abs(pauses.at(-1).currentTime - await position(p.host)) < 0.5, 'the last pause');
+  // The player's own pause (a jump that waits ahead) does not hold back the host's pause 1.2 s of film later; nearer than
+  // 1 s to what was saved it may wait, as the store is then within 1 s anyway.
   await press(p.host, key(' '));
+  await p.host.waitFor(`!${video}.paused && ${video}.currentTime > 6`, 10_000);
+  await sleep(3000);
+  const before = await p.host.eval('window.rig.calls.length');
+  await p.host.eval(`${video}.currentTime += 3`);
+  await p.host.waitFor(`window.rig.calls.slice(${before}).some((c) => c.name === 'pause' && !c.inPress)`, 5000);
+  await p.host.waitFor(`!${video}.paused`, 5000);
+  const [ownSave] = (await saves(p.host)).slice(-1);
+  await p.host.waitFor(`${video}.currentTime > ${ownSave.currentTime + 1.2}`, 5000);
+  const n = (await saves(p.host)).length;
+  await press(p.host, key(' '));
+  await p.host.waitFor(`${video}.paused`, 3000);
+  const at = await p.host.eval(`window.rig.events.filter((e) => e.type === 'pause').at(-1).at`);
+  await sleep(1000);
+  const own = (await saves(p.host)).slice(n).filter((x) => x.beacon);
+  say(`a pause ${Math.round(at - ownSave.at)} ms after the player's own: saved ${own.map((x) => Math.round(x.at - at))} ms after it`);
+  assert.ok(own.length && own[0].at - at < 300 && Math.abs(own[0].currentTime - await position(p.host)) < 0.5, JSON.stringify(own));
+  await until(async () => Math.abs(await stored(await R.idOf(five)) - await position(p.host)) < 1.5, 2000);
+  await press(p.host, key(' '));
+  } catch (e) { await why().catch(() => {}); throw e; }
 });
 
 test('an old client is told to update', T(60_000), async () => {

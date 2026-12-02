@@ -107,9 +107,12 @@ export function usePlayer(
   useEffect(() => {
     progressRef.current = { currentTime: state.currentTime, duration: state.duration || exactDuration || 1, isPlaying: state.isPlaying };
   });
+  /** Where the last save said it was. */
+  const savedAt = useRef<number | null>(null);
   const saveProgress = useCallback((last: boolean) => {
     const { currentTime, duration } = progressRef.current;
     if (currentTime < 5) return;
+    savedAt.current = currentTime;
     const body = JSON.stringify({ id: parseInt(mediaId, 10), currentTime, duration });
     // A page on its way out may not send a fetch at all; a beacon is meant for it.
     if (last && navigator.sendBeacon?.("/api/watch-progress", body)) return;
@@ -126,7 +129,8 @@ export function usePlayer(
       onHide();
     };
   }, [savesProgress, saveProgress]);
-  // On a pause, but at most once per 2 s: what was pressed last is saved at the end of them.
+  // On a pause. Pauses near the position saved last (within 1 s) at most once per 2 s, the last of them at the end; a pause
+  // elsewhere at once, as the player's own pauses (a wait to start on time) must not hold back the user's.
   const wasPlaying = useRef(false);
   const pauseSave = useRef<{ at: number; timer: ReturnType<typeof setTimeout> | null }>({ at: -Infinity, timer: null });
   useEffect(() => {
@@ -134,8 +138,11 @@ export function usePlayer(
       const last = pauseSave.current;
       const save = () => { last.timer = null; last.at = Date.now(); saveProgress(true); };
       const wait = last.at + 2000 - Date.now();
-      if (wait <= 0) save();
-      else last.timer ??= setTimeout(save, wait);
+      const isElsewhere = savedAt.current === null || Math.abs(progressRef.current.currentTime - savedAt.current) > 1;
+      if (wait <= 0 || isElsewhere) {
+        if (last.timer !== null) clearTimeout(last.timer);
+        save();
+      } else last.timer ??= setTimeout(save, wait);
     }
     wasPlaying.current = state.isPlaying;
   }, [savesProgress, saveProgress, state.isPlaying]);
