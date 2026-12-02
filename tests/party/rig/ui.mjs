@@ -27,6 +27,8 @@ export const WATCH = `(() => {
     }, true);
   const ask = window.fetch;
   window.fetch = function (url, o) { if (String(url).includes('/api/watch-progress')) r.progress.push({ at: now(), ...JSON.parse(o.body) }); return ask.apply(this, arguments); };
+  const beacon = navigator.sendBeacon && navigator.sendBeacon.bind(navigator);
+  if (beacon) navigator.sendBeacon = (url, data) => { if (String(url).includes('/api/watch-progress')) r.progress.push({ at: now(), beacon: true, ...JSON.parse(data) }); return beacon(url, data); };
   if (navigator.mediaSession) {
     const set = MediaSession.prototype.setActionHandler;
     MediaSession.prototype.setActionHandler = function (name, fn) { r.actions[name] = fn; return set.call(this, name, fn); };

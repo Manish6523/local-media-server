@@ -126,11 +126,24 @@ export function usePlayer(
       onHide();
     };
   }, [savesProgress, saveProgress]);
+  // On a pause, but at most once per 2 s: what was pressed last is saved at the end of them.
   const wasPlaying = useRef(false);
+  const pauseSave = useRef<{ at: number; timer: ReturnType<typeof setTimeout> | null }>({ at: -Infinity, timer: null });
   useEffect(() => {
-    if (savesProgress && wasPlaying.current && !state.isPlaying) saveProgress(true);
+    if (savesProgress && wasPlaying.current && !state.isPlaying) {
+      const last = pauseSave.current;
+      const save = () => { last.timer = null; last.at = Date.now(); saveProgress(true); };
+      const wait = last.at + 2000 - Date.now();
+      if (wait <= 0) save();
+      else last.timer ??= setTimeout(save, wait);
+    }
     wasPlaying.current = state.isPlaying;
   }, [savesProgress, saveProgress, state.isPlaying]);
+  useEffect(() => () => { // leaving saves anyway
+    const last = pauseSave.current;
+    if (last.timer !== null) clearTimeout(last.timer);
+    last.timer = null;
+  }, []);
 
   // If in HLS mode or user selects an alternate audio track on an MP4, transcode on server
   const needsTranscode = !isParty && (streamMode === "hls" || state.activeAudioTrack > 0);

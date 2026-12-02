@@ -690,7 +690,7 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   const stored = async (id) => (await (await fetch(`${(await R.rig()).origin}/api/media?id=${id}`)).json()).watch_progress;
   const check = async (page, from) => {
     await sleep(21_000);
-    const all = (await saves(page)).slice(from);
+    const all = (await saves(page)).slice(from).filter((x) => !x.beacon);
     assert.ok(all.length >= 4 && all.length <= 5, `${all.length} in 21 s`);
     for (const [i, x] of all.slice(1).entries()) {
       const gap = x.at - all[i].at;
@@ -735,6 +735,23 @@ test('the progress is saved every 5 s while playing, on a pause and on leaving; 
   await sleep(500);
   await until(async () => Math.abs(await stored(await R.idOf(five)) - await position(p.host)) < 1.5, 2000);
   assert.deepEqual(await saves(p.guest), []);
+  // Pauses close together are saved at most once per 2 s, the last of them at the end.
+  const from = (await saves(p.host)).length;
+  for (let i = 0; i < 3; i++) {
+    await press(p.host, key(' '));
+    await sleep(300);
+    await press(p.host, key(' '));
+    await sleep(300);
+  }
+  await p.host.waitFor(`${video}.paused`, 3000);
+  await sleep(2500);
+  const pauses = (await saves(p.host)).slice(from).filter((x) => x.beacon);
+  const paused = await p.host.eval(`window.rig.events.filter((e) => e.type === 'pause' && e.at > ${pauses[0]?.at ?? 0} - 2000).length`);
+  say(`${paused} pauses of the element, saved ${pauses.length} times, ${pauses.slice(1).map((x, i) => Math.round(x.at - pauses[i].at))} ms apart`);
+  assert.ok(pauses.length >= 1 && pauses.length < paused, `${pauses.length} saves for ${paused} pauses`);
+  for (const [i, x] of pauses.slice(1).entries()) assert.ok(x.at - pauses[i].at >= 1990, `${x.at - pauses[i].at} ms apart`);
+  assert.ok(Math.abs(pauses.at(-1).currentTime - await position(p.host)) < 0.5, 'the last pause');
+  await press(p.host, key(' '));
 });
 
 test('an old client is told to update', T(60_000), async () => {
